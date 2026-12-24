@@ -67,12 +67,15 @@
       b[0] = Math.min(b[0], lat); b[1] = Math.max(b[1], lat); b[2] = Math.min(b[2], lon); b[3] = Math.max(b[3], lon);
     }
     for (const z in places) {
-      const [lat, lon, city, st] = places[z], b = box[st];
+      const [lat, lon, , st] = places[z], b = box[st];
       const fits = x => b && lat > b[0] - 1 && lat < b[1] + 1 && x > b[2] - 1 && x < b[3] + 1;
-      if (fits(lon)) good[z] = places[z]; else if (fits(-lon)) good[z] = [lat, -lon, city, st];
+      if (fits(lon)) good[z] = places[z]; else if (fits(-lon)) good[z] = [lat, -lon, ...places[z].slice(2)];
     }
     return good;
   }
+
+  // Each place is [lat, lon, city, state, owner-occupied homes, median household income].
+  // The last two come from the Census and are missing for PO-box ZIPs.
 
   // Source A: one small file you host yourself (made by build-data.html). Used in SAC.
   // Source B: public npm packages. Used by the preview, never inside SAC.
@@ -147,18 +150,22 @@
   .msg{position:absolute;inset:10px 10px auto;padding:8px 12px;background:var(--soft);border:1px solid var(--edge);border-radius:6px}
   .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:6px;font-size:13px;max-width:230px;z-index:2}.tip b{display:block}
   .side{border-left:1px solid var(--edge);overflow:auto;padding:12px 14px}
-  .side h3{font-size:14px;margin:16px 0 6px}.scope{display:flex;justify-content:space-between;gap:8px;align-items:start}.scope strong{font-size:15px}
+  .side h3{font-size:14px;margin:16px 0 6px}.scope{display:flex;justify-content:space-between;gap:8px;align-items:start}.scope strong{font-size:15px}.scope button{flex:none}
   .big{font-size:30px;line-height:1.1;font-weight:650;margin:4px 0 0}.dim{color:var(--dim);font-size:13px}
   .row{display:block;width:100%;text-align:left;border:0;padding:5px 6px;min-height:0;border-radius:5px}.row span{display:flex;justify-content:space-between;gap:10px}
   .row i{display:block;height:6px;background:var(--mark);border-radius:0 3px 3px 0;margin-top:3px;min-width:2px}
   .row[aria-pressed=true]{background:var(--soft)}.row[aria-pressed=true] i,.hot .row[data-p] i{background:var(--pick)}
   details{margin-top:16px;border-top:1px solid var(--edge);padding-top:10px}summary{cursor:pointer}
+  .per{display:flex;gap:6px;align-items:center;cursor:pointer}.per input{min-height:0;width:18px;height:18px;accent-color:var(--mark)}
+  .set{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.set label{font-size:13px;color:var(--dim)}.set select{width:100%;color:var(--ink);padding:4px 6px}
+  .copy{width:100%;margin-top:10px}
   [hidden]{display:none!important}
   @container (max-width:700px){.w{grid-template:auto minmax(0,1.35fr) minmax(0,1fr)/minmax(0,1fr)}.side{border-left:0;border-top:1px solid var(--edge)}.near{margin-left:0}}
   </style>
   <div class="w"><div class="bar">
     <select class="metric" aria-label="Measure"></select>
-    <div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button></div>
+    <div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button><button data-v="gap" class="cen">Untapped</button></div>
+    <label class="cen per"><input type="checkbox" class="ph"> Per home</label>
     <form class="near"><input class="zip" placeholder="ZIP or postal" aria-label="ZIP or postal code" autocomplete="off"><select class="mi" aria-label="Radius"><option value="25">25 mi<option value="50" selected>50 mi<option value="100">100 mi<option value="250">250 mi</select><button>Find nearby</button></form>
   </div>
   <div class="map"><canvas></canvas><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">&minus;</button><button data-z="0" aria-label="Fit all data" title="Fit all data">&#10530;</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
@@ -171,7 +178,7 @@
       this.attachShadow({ mode: 'open' }).innerHTML = HTML;
       this.$ = s => this.shadowRoot.querySelector(s);
       this.cv = this.$('canvas'); this.ctx = this.cv.getContext('2d');
-      Object.assign(this, { props: { mapType: 'bubble', theme: 'light', dataUrl: '' }, view: { k: 1, x: 0, y: 0 }, metric: 0, service: null, scope: null, rows: [], measures: [], geo: null, pts: [], bad: [], marks: [] });
+      Object.assign(this, { props: { mapType: 'bubble', theme: 'light', dataUrl: '' }, view: { k: 1, x: 0, y: 0 }, metric: 0, service: null, scope: null, rows: [], measures: [], geo: null, pts: [], bad: [], marks: [], perHome: false, gap: { income: 75000, homes: 500, near: 25, show: 'none' } });
       this.wire();
     }
     // --- SAC lifecycle: these names are fixed by SAP ---
@@ -218,7 +225,7 @@
       const msg = this.$('.msg');
       try {
         const g = await loadGeo(this.props.dataUrl);
-        this.geo = { places: checkPlaces(g.places, g.states), states: g.states };
+        this.geo = { places: checkPlaces(g.places, g.states), states: g.states, census: g.census };
         msg.hidden = true;
       } catch (e) {
         this.geo = { places: this.fallbackPlaces || {}, states: [], failed: true };
@@ -261,8 +268,55 @@
         const top = a.kids.reduce((x, y) => y.tot[0] > x.tot[0] ? y : x);
         a.city = top.city; a.st = top.st; a.xy = [0, 1].map(i => a.kids.reduce((s, p) => s + p.xy[i], 0) / a.kids.length);
       }
-      this.areas = [...areas.values()]; this.refresh();
+      this.areas = [...areas.values()]; this.byCode = by; this.gapKey = null; this.indexHomes(); this.refresh();
     }
+    // --- census layer ---
+    // Adds up homes for every ZIP, with or without customers, so a big gap counts against the rate.
+    indexHomes() {
+      if (this.geo.homes) return;
+      const h = this.geo.homes = { list: [], st: {}, pre: {}, hex: {} };
+      for (const [code, pl] of Object.entries(this.geo.places)) {
+        if (!(pl[4] > 0)) continue;
+        h.list.push({ code, ll: pl, city: pl[2], st: pl[3], homes: pl[4], income: pl[5] || 0, xy: project(pl[0], pl[1]) });
+        h.st[pl[3]] = (h.st[pl[3]] || 0) + pl[4]; const k = code.slice(0, 3); h.pre[k] = (h.pre[k] || 0) + pl[4];
+      }
+      this.census = h.list.length > 0; if (!this.census) this.perHome = false;
+      this.shadowRoot.querySelectorAll('.cen').forEach(e => e.hidden = !this.census);
+    }
+    homesOf(p) { return p.homes ?? (p.states ? this.geo.homes.st[p.st] : p.area ? this.geo.homes.pre[p.code] : p.ll?.[4]); }
+    // Value per owner-occupied home. Under 200 homes the rate jumps around too much to trust.
+    rate(p) { const h = this.homesOf(p); return h >= 200 ? this.val(p) / h : null; }
+    shade(p) { return this.perHome ? this.rate(p) || 0 : this.val(p); }
+    fmtShade(v) { return this.perHome ? this.fmtRate(v) : this.fmt(v); }
+    fmtRate(v) { return (this.measures[this.metric]?.prefix || '') + v.toLocaleString('en-US', { maximumFractionDigits: v < .1 ? 3 : v < 100 ? 2 : 0 }); }
+    get type() { return this.props.mapType === 'gap' && !this.census ? 'bubble' : this.props.mapType; }
+
+    // Untapped ZIPs: enough homes and income, close to a ZIP you already serve, little or nothing sold.
+    findGaps() {
+      const g = this.gap, s = this.scope, key = JSON.stringify([g, this.metric, this.service, s?.name]);
+      if (key === this.gapKey) return this.gaps; this.gapKey = key;
+      const served = this.pts.filter(p => p.tot[this.metric] > 0);
+      // "Typical" is the middle value per home across ZIPs where you do sell, so one huge account can't skew it.
+      const rates = served.map(p => this.rate(p)).filter(x => x > 0).sort((a, b) => a - b), typical = rates[rates.length >> 1] || 0;
+      const grid = new Map(), cell = (a, b) => Math.floor(a * 2) + ',' + Math.floor(b * 2); // half-degree boxes keep the distance check fast
+      for (const p of served) { const k = cell(p.ll[0], p.ll[1]); grid.has(k) ? grid.get(k).push(p.ll) : grid.set(k, [p.ll]); }
+      const close = ll => {
+        const a = g.near / 69, b = g.near / (69 * Math.cos(ll[0] * R));
+        for (let i = Math.floor((ll[0] - a) * 2); i <= Math.floor((ll[0] + a) * 2); i++) for (let j = Math.floor((ll[1] - b) * 2); j <= Math.floor((ll[1] + b) * 2); j++)
+          if (grid.get(i + ',' + j)?.some(q => miles(ll, q) <= g.near)) return true;
+        return false;
+      };
+      const list = [];
+      for (const z of this.geo.homes.list) {
+        if (z.homes < g.homes || z.income < g.income) continue;
+        if (s?.ring ? miles(s.ll, z.ll) > s.mi : s?.st && s.st !== z.st) continue;
+        const p = this.byCode.get(z.code), now = p ? this.val(p) : 0;
+        if (g.show === 'none' ? now > 0 : now / z.homes >= typical / 4) continue;
+        if (close(z.ll)) list.push({ ...z, now, pot: z.homes * typical - now });
+      }
+      return this.gaps = { list: list.sort((a, b) => b.pot - a.pot), typical };
+    }
+
     add(t, p) {
       p.tot.forEach((v, i) => t.tot[i] += v);
       for (const s in p.svc) { const d = t.svc[s] ||= p.tot.map(() => 0); p.svc[s].forEach((v, i) => d[i] += v); }
@@ -297,6 +351,7 @@
     }
     draw() { this.raf ||= requestAnimationFrame(() => { this.raf = 0; this.paint(); }); }
     refresh() {
+      this.$('.ph').checked = this.perHome; this.$('.per').hidden = !this.census || this.type === 'gap';
       const w = this.$('.w'); w.classList.toggle('dark', this.props.theme === 'dark');
       this.shadowRoot.querySelectorAll('[data-v]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === this.props.mapType));
       this.$('.tip').hidden = true; this.panel(); this.draw();
@@ -308,34 +363,41 @@
     }
     paint() {
       if (!this.W) return;
-      const { ctx: c, view: v, dpr: d } = this, T = THEME[this.props.theme] || THEME.light, type = this.props.mapType, marks = this.marks = [];
+      const { ctx: c, view: v, dpr: d } = this, T = THEME[this.props.theme] || THEME.light, type = this.type, marks = this.marks = [];
       const world = () => c.setTransform(d * v.k, 0, 0, d * v.k, d * v.x, d * v.y), flat = () => c.setTransform(d, 0, 0, d, 0, 0);
       flat(); c.fillStyle = T.sea; c.fillRect(0, 0, this.W, this.H);
       const states = this.geo?.states || []; let bins = null;
       if (type === 'state') {
         const by = {}; for (const p of this.pts) (by[p.st] ||= []).push(p);
         for (const s of states) s.agg = by[s.code] && Object.assign(this.sum(by[s.code]), { states: true, name: s.name, st: s.code, kids: by[s.code] });
-        bins = this.bins(states.map(s => s.agg ? this.val(s.agg) : 0));
+        bins = this.bins(states.map(s => s.agg ? this.shade(s.agg) : 0));
       }
       world(); c.lineWidth = .8 / v.k; c.strokeStyle = type === 'state' ? T.sea : T.line; c.lineJoin = 'round';
       for (const s of states) {
-        const x = s.agg ? this.val(s.agg) : 0;
+        const x = s.agg ? this.shade(s.agg) : 0;
         c.fillStyle = bins && x > 0 ? T.ramp[bins.of(x)] : T.land; c.fill(s.path); c.stroke(s.path);
       }
       flat();
       const scr = p => [p[0] * v.k + v.x, p[1] * v.k + v.y], on = (q, r) => q[0] > -r && q[1] > -r && q[0] < this.W + r && q[1] < this.H + r;
       if (type === 'hex') {
         const r = 11 / 2 ** Math.round(Math.log2(v.k)), w = Math.sqrt(3) * r, cells = new Map();
-        for (const p of this.pts) { // nearest hexagon centre
+        const cellOf = p => { // nearest hexagon centre
           let y = Math.round(p.xy[1] / (1.5 * r)), bx, by, bd = 1e9;
           for (const j of [y - 1, y, y + 1]) { const o = j & 1 ? .5 : 0, i = Math.round(p.xy[0] / w - o), dd = (p.xy[0] - (i + o) * w) ** 2 + (p.xy[1] - j * 1.5 * r) ** 2; if (dd < bd) { bd = dd; bx = i + o; by = j; } }
-          const key = bx + ',' + by; let h = cells.get(key);
+          return [bx, by];
+        };
+        for (const p of this.pts) {
+          const [bx, by] = cellOf(p), key = bx + ',' + by; let h = cells.get(key);
           if (!h) cells.set(key, h = { xy: [bx * w, by * 1.5 * r], kids: [] }); h.kids.push(p);
         }
+        if (this.perHome) {
+          const hx = this.geo.homes.hex, t = hx[r] ||= this.geo.homes.list.reduce((m, z) => { const k = cellOf(z).join(); m[k] = (m[k] || 0) + z.homes; return m; }, {});
+          for (const [k, h] of cells) h.homes = t[k] || 0;
+        }
         const list = [...cells.values()].map(h => { const top = h.kids.reduce((a, b) => this.val(b) > this.val(a) ? b : a); return Object.assign(this.sum(h.kids), h, { states: true, name: `Around ${top.city || top.code}, ${top.st}` }); });
-        bins = this.bins(list.map(h => this.val(h)));
+        bins = this.bins(list.map(h => this.shade(h)));
         for (const h of list) {
-          const q = scr(h.xy), pr = r * v.k, x = this.val(h); if (x <= 0 || !on(q, pr)) continue;
+          const q = scr(h.xy), pr = r * v.k, x = this.shade(h); if (x <= 0 || !on(q, pr)) continue;
           c.beginPath(); for (let i = 0; i < 6; i++) { const a = (i + .5) * Math.PI / 3; c.lineTo(q[0] + (pr - 1) * Math.cos(a), q[1] + (pr - 1) * Math.sin(a)); }
           c.fillStyle = T.ramp[bins.of(x)]; c.fill(); marks.push({ p: h, q, r: pr });
         }
@@ -346,15 +408,26 @@
       }
       let max = 0;
       if (type === 'bubble') {
-        const fine = this.fine = v.k * UNIT_PER_MILE > .9, list = (fine ? this.pts : this.areas || []).filter(p => p.tot[this.metric] > 0).sort((a, b) => b.tot[this.metric] - a.tot[this.metric]);
-        max = list[0]?.tot[this.metric] || 0; const big = Math.max(14, Math.min(28, Math.min(this.W, this.H) / 17)), rad = x => Math.max(2.5, big * Math.sqrt(x / max));
+        const fine = this.fine = v.k * UNIT_PER_MILE > .9, size = p => this.perHome ? this.val(p) : p.tot[this.metric], list = (fine ? this.pts : this.areas || []).filter(p => size(p) > 0).sort((a, b) => size(b) - size(a));
+        max = list[0] ? size(list[0]) : 0; if (this.perHome) bins = this.bins(list.map(p => this.rate(p) || 0)); const big = Math.max(14, Math.min(28, Math.min(this.W, this.H) / 17)), rad = x => Math.max(2.5, big * Math.sqrt(x / max));
         this.big = big;
         for (const p of list) {
-          const q = scr(p.xy), r = rad(p.tot[this.metric]); if (!on(q, r)) continue;
+          const q = scr(p.xy), r = rad(size(p)); if (!on(q, r)) continue;
+          if (this.perHome) {
+            const x = this.rate(p); c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = x == null ? T.rest : T.ramp[bins.of(x)]; c.globalAlpha = .88; c.fill(); c.globalAlpha = 1; c.lineWidth = 1; c.strokeStyle = T.line; c.stroke(); marks.push({ p, q, r }); continue;
+          }
           c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = this.service ? T.rest : T.mark; c.globalAlpha = this.service ? .45 : .68; c.fill(); c.globalAlpha = 1; c.lineWidth = 1.2; c.strokeStyle = T.halo; c.stroke();
           const x = this.service ? this.val(p) : 0; if (x > 0) { c.beginPath(); c.arc(...q, Math.min(r, rad(x)), 0, 7); c.fillStyle = T.pick; c.globalAlpha = .9; c.fill(); c.globalAlpha = 1; }
           marks.push({ p, q, r });
         }
+      }
+      if (type === 'gap') {
+        c.fillStyle = T.mark; c.globalAlpha = .55;
+        for (const p of this.pts) if (p.tot[this.metric] > 0) { const q = scr(p.xy); if (on(q, 3)) { c.beginPath(); c.arc(...q, 2.2, 0, 7); c.fill(); } }
+        const { list } = this.findGaps(), top = list.reduce((m, z) => Math.max(m, z.homes), 1), big = Math.max(5, Math.min(20, 5 + v.k * UNIT_PER_MILE * 6));
+        c.lineWidth = 1; c.strokeStyle = T.halo;
+        for (const z of list) { const q = scr(z.xy), r = Math.max(2, big * Math.sqrt(z.homes / top)); if (!on(q, r)) continue; c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = T.pick; c.globalAlpha = .72; c.fill(); c.globalAlpha = 1; c.stroke(); marks.push({ p: z, q, r }); }
+        c.globalAlpha = 1;
       }
       if (this.scope?.ring) {
         c.beginPath(); this.scope.ring.forEach(p => c.lineTo(...scr(p))); c.setLineDash([6, 4]); c.lineWidth = 2; c.strokeStyle = T.ink; c.stroke(); c.setLineDash([]);
@@ -364,24 +437,58 @@
     }
     legend(T, type, bins, max) {
       const m = esc(this.measures[this.metric]?.label || ''), leg = this.$('.leg'); leg.hidden = !this.pts.length;
-      const h = type === 'bubble'
+      const per = this.perHome ? ' per owner-occupied home' : '';
+      const h = type === 'gap' ? `<b>Untapped ZIP codes</b><span class="dot" style="background:${T.pick}"></span>Untapped, sized by homes <span class="dot" style="background:${T.mark};margin-left:8px"></span>Has customers`
+        : type === 'bubble' && !this.perHome
         ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${T.pick}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All services` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
-        : `<b>${m}${this.service ? ', ' + esc(this.service) : ''}</b><div class="sw">${T.ramp.map((x, i) => { const lo = [0, ...bins.cuts]; const j = lo.findIndex((_, z) => Math.round(z * 4 / Math.max(1, bins.cuts.length)) === i); return j < 0 ? '' : `<span><i style="background:${x}"></i>${j ? this.fmt(lo[j]) + '+' : 'Low'}</span>`; }).join('')}</div>`;
+        : `<b>${m}${per}${this.service ? ', ' + esc(this.service) : ''}</b>${type === 'bubble' ? '<span class="dim">Bubble size shows the total</span>' : ''}<div class="sw">${T.ramp.map((x, i) => { const lo = [0, ...bins.cuts]; const j = lo.findIndex((_, z) => Math.round(z * 4 / Math.max(1, bins.cuts.length)) === i); return j < 0 ? '' : `<span><i style="background:${x}"></i>${j ? this.fmtShade(lo[j]) + '+' : 'Low'}</span>`; }).join('')}</div>`;
       if (h !== this.legHtml) leg.innerHTML = this.legHtml = h;
     }
 
     // --- side panel ---
     panel() {
-      const box = this.$('.side'); box.classList.toggle('hot', !!this.service); if (!this.geo || !this.measures.length) { box.innerHTML = '<p class="dim">Add a ZIP code dimension and a measure to see the map.</p>'; return; }
+      const box = this.$('.side'), at = this.type + (this.scope?.name || ''); if (at !== this.panelAt) { this.panelAt = at; box.scrollTop = 0; }
+      box.classList.toggle('hot', !!this.service); if (!this.geo || !this.measures.length) { box.innerHTML = '<p class="dim">Add a ZIP code dimension and a measure to see the map.</p>'; return; }
+      if (this.type === 'gap') { box.classList.add('hot'); box.innerHTML = this.gapPanel(); return; }
       const list = this.scope ? this.scope.kids : this.pts, t = this.sum(list), all = this.sum(this.pts), m = this.metric;
       const svc = Object.entries(t.svc).map(([s, x]) => [s, x[m]]).sort((a, b) => b[1] - a[1]), top = [...list].sort((a, b) => this.val(b) - this.val(a)).slice(0, 8);
+      const homes = this.census && this.homesIn(list);
       this.top = top; this.svcList = svc; const smax = Math.max(...svc.map(s => s[1]), 1), tmax = Math.max(top[0] ? this.val(top[0]) : 1, 1);
       const bad = this.bad.reduce((s, p) => s + p.tot[m], 0);
       box.innerHTML = `<div class="scope"><strong>${esc(this.scope?.name || 'All locations')}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
-        <p class="big">${this.fmt(this.val(t))}</p><p class="dim" style="margin:2px 0 0">${esc(this.measures[m].label)}${this.service ? ', ' + esc(this.service) : ''} across ${list.length.toLocaleString('en-US')} ZIP or postal areas${this.scope && this.val(all) ? `, ${(100 * this.val(t) / this.val(all)).toFixed(1)}% of total` : ''}</p>
+        <p class="big">${this.fmt(this.val(t))}</p><p class="dim" style="margin:2px 0 0">${esc(this.measures[m].label)}${this.service ? ', ' + esc(this.service) : ''} across ${list.length.toLocaleString('en-US')} ZIP or postal areas${this.scope && this.val(all) ? `, ${(100 * this.val(t) / this.val(all)).toFixed(1)}% of total` : ''}${homes ? `. ${this.fmtRate(this.val(t) / homes)} per owner-occupied home in ${this.scope?.ring || this.scope?.st ? 'this area' : 'these ZIPs'}` : ''}</p>
         ${svc.length > 1 ? `<h3>Service mix <span class="dim">(select to highlight)</span></h3>${svc.map(([s, x], i) => `<button class="row" data-s="${i}" aria-pressed="${s === this.service}"><span>${esc(s)}<b>${this.fmt(x)}</b></span><i style="width:${Math.max(0, 100 * x / smax)}%"></i></button>`).join('')}` : ''}
         <h3>Top locations</h3>${top.filter(p => this.val(p) > 0).map((p, i) => `<button class="row" data-p="${i}"><span>${esc(this.name(p))}<b>${this.fmt(this.val(p))}</b></span><i style="width:${100 * this.val(p) / tmax}%"></i></button>`).join('') || '<p class="dim">Nothing here for this selection.</p>'}
         ${this.bad.length ? `<details${this.openBad ? ' open' : ''}><summary>${this.bad.length} code${this.bad.length > 1 ? 's' : ''} not on the map (${this.fmt(bad)})</summary><p class="dim">These did not match a known ZIP or postal code: ${this.bad.slice(0, 30).map(p => esc(p.code)).join(', ')}${this.bad.length > 30 ? '…' : ''}. The totals above leave them out.</p></details>` : ''}`;
+    }
+    // A radius or a state counts every home inside it. Otherwise only the ZIPs in the list count.
+    homesIn(list) {
+      const s = this.scope, all = this.geo.homes;
+      if (s?.ring) return all.list.reduce((n, z) => miles(s.ll, z.ll) <= s.mi ? n + z.homes : n, 0);
+      return s?.st ? all.st[s.st] : list.reduce((n, p) => n + (p.ll[4] || 0), 0);
+    }
+    gapPanel() {
+      const g = this.gap, { list, typical } = this.findGaps(), pick = (k, label, opts) => `<label>${label}<select data-g="${k}">${opts.map(([v, t]) => `<option value="${esc(v)}"${String(k === 'service' ? this.service ?? '' : g[k]) === String(v) ? ' selected' : ''}>${esc(t)}`).join('')}</select></label>`;
+      const top = this.top = list.slice(0, 15), m = this.measures[this.metric].label, max = top[0]?.pot || 1, homes = list.reduce((n, z) => n + z.homes, 0);
+      return `<div class="scope"><strong>Untapped ZIPs${this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
+        <p class="big">${list.length.toLocaleString('en-US')}</p><p class="dim" style="margin:2px 0 0">with ${homes.toLocaleString('en-US')} owner-occupied homes</p>
+        <div class="set">${pick('income', 'Median income', [[0, 'Any'], [50000, '$50K+'], [75000, '$75K+'], [100000, '$100K+'], [125000, '$125K+'], [150000, '$150K+']])}${pick('homes', 'Owner homes', [[200, '200+'], [500, '500+'], [1000, '1,000+'], [2500, '2,500+'], [5000, '5,000+']])}
+        ${pick('near', 'Near customers', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Sales today', [['none', 'None'], ['few', 'None or low']])}
+        ${this.services.length > 1 ? `<span style="grid-column:1/-1">${pick('service', 'Service', [['', 'All services'], ...this.services.map(x => [x, x])])}</span>` : ''}</div>
+        <h3>Biggest opportunities</h3><p class="dim" style="margin:0 0 6px">Potential ${esc(m.toLowerCase())} if you reached your typical ${this.fmtRate(typical)} per home. A rough guide for ranking, not a forecast.</p>
+        ${top.map((z, i) => `<button class="row" data-p="${i}"><span>${esc(`${z.city}, ${z.st} ${z.code}`)}<b>${this.fmt(z.pot)}</b></span><i style="width:${Math.max(0, 100 * z.pot / max)}%"></i><span class="dim">${z.homes.toLocaleString('en-US')} homes, ${z.income ? '$' + Math.round(z.income / 1000) + 'K income' : 'income not published'}</span></button>`).join('') || '<p class="dim">No ZIPs match. Try a lower income or a wider distance.</p>'}
+        ${list.length ? `<button class="copy" data-copy>Copy all ${list.length.toLocaleString('en-US')} for Excel</button>` : ''}
+        <p class="dim">Homes and income: ${esc(this.geo.census || 'US Census Bureau')}. ZIPs that only serve PO boxes have no census data.</p>`;
+    }
+    async copyGaps(btn) {
+      const m = this.measures[this.metric].label, clean = x => String(x).replace(/[\t\n]/g, ' ');
+      // ="02108" keeps Excel from dropping the leading zero
+      const text = [['ZIP', 'City', 'State', 'Owner homes', 'Median income', m + ' today', 'Potential ' + m].join('\t'), ...this.findGaps().list.map(z => [`="${z.code}"`, clean(z.city), z.st, z.homes, z.income || '', Math.round(z.now), Math.round(z.pot)].join('\t'))].join('\n');
+      let ok = true;
+      try { await navigator.clipboard.writeText(text); } catch {
+        const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select(); ok = document.execCommand('copy'); t.remove();
+      }
+      btn.textContent = ok ? 'Copied. Paste into Excel.' : 'Copying is blocked here';
     }
     select(scope) {
       this.scope = scope; const codes = (scope?.kids || []).map(p => p.code).join(',');
@@ -395,7 +502,7 @@
       if (!at) { m.hidden = false; m.textContent = `“${code}” isn't a ZIP or postal code I can find.`; return; }
       m.hidden = true;
       const kids = this.pts.filter(p => miles(at, p.ll) <= mi), ring = circle(at, mi);
-      this.select({ name: `Within ${mi} miles of ${at[2] || z}, ${at[3]} (${z})`, kids, ring, at: project(at[0], at[1]) });
+      this.select({ name: `Within ${mi} miles of ${at[2] || z}, ${at[3]} (${z})`, kids, ring, ll: at, mi, at: project(at[0], at[1]) });
       this.moved = true; this.fit(ring.map(xy => ({ xy })));
     }
 
@@ -404,11 +511,19 @@
       let best = null;
       for (const m of this.marks) { const d = Math.hypot(m.q[0] - x, m.q[1] - y); if (d <= Math.max(m.r, 6) && (!best || m.r < best.r)) best = m; }
       if (best) return best.p;
-      if (this.props.mapType === 'state') { const wx = (x - this.view.x) / this.view.k, wy = (y - this.view.y) / this.view.k; this.ctx.setTransform(1, 0, 0, 1, 0, 0); return this.geo?.states.find(s => s.agg && this.ctx.isPointInPath(s.path, wx, wy))?.agg; }
+      if (this.type === 'state') { const wx = (x - this.view.x) / this.view.k, wy = (y - this.view.y) / this.view.k; this.ctx.setTransform(1, 0, 0, 1, 0, 0); return this.geo?.states.find(s => s.agg && this.ctx.isPointInPath(s.path, wx, wy))?.agg; }
     }
     wire() {
       const cv = this.cv, tip = this.$('.tip'), fingers = new Map(); let gone = 0;
       const pos = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+      const show = (p, q) => {
+        if (p.pot != null) tip.innerHTML = `<b>${esc(`${p.city}, ${p.st} ${p.code}`)}</b>${p.homes.toLocaleString('en-US')} owner-occupied homes<br>${p.income ? 'Median income $' + p.income.toLocaleString('en-US') + '<br>' : ''}${esc(this.measures[this.metric].label)} today: ${this.fmt(p.now)}<br>Potential: ${this.fmt(p.pot)}`;
+        else {
+          const s = Object.entries(p.svc).sort((a, b) => b[1][this.metric] - a[1][this.metric])[0], x = this.census ? this.rate(p) : null;
+          tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${x != null ? `Per home: ${this.fmtRate(x)}<br>` : ''}${s && this.services.length > 1 ? 'Biggest service: ' + esc(s[0]) : ''}`;
+        }
+        tip.hidden = false; tip.style.left = Math.max(4, Math.min(q[0] + 14, this.W - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(4, q[1] + 14 + tip.offsetHeight > this.H ? q[1] - tip.offsetHeight - 10 : q[1] + 14) + 'px';
+      };
       cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); if (!fingers.size) gone = 0; fingers.set(e.pointerId, pos(e)); });
       cv.addEventListener('pointermove', e => {
         const q = pos(e), was = fingers.get(e.pointerId);
@@ -419,16 +534,20 @@
           fingers.set(e.pointerId, q); return;
         }
         const p = this.hit(...q); cv.style.cursor = p ? 'pointer' : 'grab'; if (!p) { tip.hidden = true; return; }
-        const s = Object.entries(p.svc).sort((a, b) => b[1][this.metric] - a[1][this.metric])[0];
-        tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${s && this.services.length > 1 ? 'Biggest service: ' + esc(s[0]) : ''}`;
-        tip.hidden = false; tip.style.left = Math.max(4, Math.min(q[0] + 14, this.W - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(4, q[1] + 14 + tip.offsetHeight > this.H ? q[1] - tip.offsetHeight - 10 : q[1] + 14) + 'px';
+        show(p, q);
       });
-      const up = e => { const had = fingers.delete(e.pointerId); if (e.type === 'pointerup' && had && gone <= 4) { const p = this.hit(...pos(e)); p ? this.select({ name: this.name(p), kids: p.kids || [p], st: p.states && p.st }) : this.scope && this.select(null); } };
+      const up = e => { const had = fingers.delete(e.pointerId); if (e.type === 'pointerup' && had && gone <= 4) { const p = this.hit(...pos(e)); p?.pot != null ? show(p, pos(e)) : p ? this.select({ name: this.name(p), kids: p.kids || [p], st: p.states && p.st }) : this.scope && this.select(null); } };
       cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('pointerleave', () => tip.hidden = true);
       cv.addEventListener('wheel', e => { e.preventDefault(); this.zoom(2 ** (-e.deltaY * (e.deltaMode ? .05 : .002)), ...pos(e)); }, { passive: false });
       cv.addEventListener('dblclick', e => this.zoom(2, ...pos(e)));
       this.$('.zoom').addEventListener('click', e => { const z = e.target.dataset.z; if (z) +z ? this.zoom(+z) : this.fit(); });
-      this.$('.seg').addEventListener('click', e => { if (e.target.dataset.v) { this.props.mapType = e.target.dataset.v; tip.hidden = true; this.refresh(); } });
+      this.$('.seg').addEventListener('click', e => { if (e.target.dataset.v) { this.props.mapType = e.target.dataset.v; tip.hidden = true; if (this.type === 'gap' && this.scope && !this.scope.ring && !this.scope.st) this.select(null); this.refresh(); } });
+      this.$('.ph').addEventListener('change', e => { this.perHome = e.target.checked; this.refresh(); });
+      this.$('.side').addEventListener('change', e => {
+        const k = e.target.dataset.g; if (!k) return;
+        if (k === 'service') this.service = e.target.value || null; else this.gap[k] = k === 'show' ? e.target.value : +e.target.value;
+        this.refresh(); this.$(`[data-g="${k}"]`)?.focus();
+      });
       this.$('.metric').addEventListener('change', e => { this.metric = +e.target.value; this.refresh(); });
       this.$('.near').addEventListener('submit', e => { e.preventDefault(); this.near(this.$('.zip').value, +this.$('.mi').value); });
       this.$('.mi').addEventListener('change', () => { if (this.$('.zip').value && this.scope?.ring) this.near(this.$('.zip').value, +this.$('.mi').value); });
@@ -436,6 +555,7 @@
       this.$('.side').addEventListener('click', e => {
         const b = e.target.closest('button'); if (!b) return;
         if ('clear' in b.dataset) return this.select(null);
+        if ('copy' in b.dataset) return this.copyGaps(b);
         if (b.dataset.s) { const s = this.svcList[b.dataset.s][0]; this.service = this.service === s ? null : s; this.refresh(); this.$(`[data-s="${this.svcList.findIndex(x => x[0] === s)}"]`)?.focus(); }
         if (b.dataset.p) { const p = this.top[b.dataset.p]; this.moved = true; this.view = { k: 9, x: this.W / 2 - 9 * p.xy[0], y: this.H / 2 - 9 * p.xy[1] }; this.draw(); }
       });
