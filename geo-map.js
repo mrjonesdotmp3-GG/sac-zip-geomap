@@ -9,6 +9,18 @@
   const TAG = 'com-alec-zip-geomap';
   if (customElements.get(TAG)) return;
 
+  // ---------- Service colors ----------
+  // One fixed color per service, so a service looks the same whatever the filters do.
+  // To lock them for good, add your names here in slot order, for example ['Residential', 'Utility'].
+  // Services not named here take the free slots, biggest first. After six, the rest are gray.
+  const SERVICE_ORDER = [];
+  // Slots: blue, gold, violet, cyan, plum, brown. Checked for color-blind readers against each
+  // other and against green (your total) and burnt orange (untapped), which are kept out of the list.
+  const SERVICE_COLORS = {
+    light: ['#0555bf', '#d69700', '#a97cf9', '#3fb3d0', '#8f0d6a', '#824018'],
+    dark: ['#125dc7', '#ad8617', '#987efc', '#1792a2', '#f29ad8', '#9b471b']
+  };
+
   // ---------- 1. ZIP clean-up ----------
   // "44240-1234" -> "44240", "2108" -> "02108" (lost leading zero), "m5v 3l9" -> "M5V"
   function cleanCode(raw) {
@@ -126,49 +138,56 @@
   }
 
   // ---------- 4. The widget ----------
+  // Colors read from davey.com: green #00833f, orange #c53f14, slate #383f51.
+  // The yellow is a stand-in until we have the exact code from the SAC template.
   const THEME = {
-    light: { sea: '#ffffff', land: '#eef0ec', line: '#b9c0b6', ink: '#1c241d', halo: '#ffffff', mark: '#2f7d4a', rest: '#a9b2a8', pick: '#c2500f', ramp: ['#d3e9d6', '#a3cfab', '#6bb07b', '#39895a', '#14593a'] },
-    dark: { sea: '#161b17', land: '#262d27', line: '#4b564c', ink: '#edf2ec', halo: '#161b17', mark: '#5fbf80', rest: '#69746a', pick: '#ff9550', ramp: ['#24452f', '#2f6644', '#40895b', '#67b47f', '#a9e0b6'] }
+    light: { sea: '#ffffff', land: '#eef0ec', line: '#b9c0b6', ink: '#202022', halo: '#ffffff', mark: '#00833f', rest: '#a9b0ac', pick: '#c53f14', here: '#383f51', ramp: ['#d3ebdc', '#9dd2b1', '#57b081', '#00833f', '#004d26'] },
+    dark: { sea: '#161b17', land: '#262d27', line: '#4b564c', ink: '#edf2ec', halo: '#161b17', mark: '#3fb878', rest: '#69746a', pick: '#ff8a5c', here: '#aeb9d6', ramp: ['#1d4730', '#1f6b42', '#2b9159', '#55bd82', '#a5e6c0'] }
   };
   const HTML = `<style>
   :host{display:block;width:100%;height:100%;container-type:size;font:14px/1.4 "72","Segoe UI",Arial,sans-serif}
   *{box-sizing:border-box;min-width:0}
-  .w{--bg:#fff;--ink:#1c241d;--dim:#566057;--edge:#d5dad3;--soft:#f3f5f1;--mark:#2f7d4a;--pick:#c2500f;height:100%;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 290px;background:var(--bg);color:var(--ink)}
-  .w.dark{--bg:#161b17;--ink:#edf2ec;--dim:#a7b2a8;--edge:#3a443b;--soft:#222923;--mark:#5fbf80;--pick:#ff9550;color-scheme:dark}
-  .bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--edge)}
+  .w{--bg:#fff;--ink:#202022;--dim:#566057;--edge:#d5dad3;--soft:#f3f5f1;--mark:#00833f;--pick:#c53f14;--bar:#00833f;--yellow:#ffdd00;height:100%;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 290px;background:var(--bg);color:var(--ink)}
+  .w.dark{--bg:#161b17;--ink:#edf2ec;--dim:#a7b2a8;--edge:#3a443b;--soft:#222923;--mark:#3fb878;--pick:#ff8a5c;color-scheme:dark}
+  .bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:0 20px;align-items:center;padding:0 14px;background:var(--bar);color:#fff}
+  .bar select,.bar input,.go{color:var(--ink)}.bar :focus-visible{outline-color:var(--yellow)}
+  .tabs{display:flex;gap:4px;align-self:stretch;margin-left:-14px}.tabs button{border:0;border-radius:0;background:none;color:#fff;min-height:48px;padding:0 18px;font-size:15px;font-weight:600}
+  .tabs button:hover{background:#0003}.tabs [aria-pressed=true],.tabs [aria-pressed=true]:hover{background:var(--yellow);color:#202022}
+  .pick{display:flex;gap:8px;align-items:center;color:#fff;font-size:13px;padding:7px 0}.pick select{color:var(--ink);font-size:14px;max-width:190px}
+  .opts{position:absolute;left:10px;top:10px;right:10px;display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}.opts>*{pointer-events:auto}
   button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--edge);border-radius:6px;min-height:34px;padding:4px 10px}
   button{cursor:pointer}button:hover{background:var(--soft)}
   :focus-visible{outline:2px solid var(--pick);outline-offset:1px}
-  .seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:6px 0 0 6px;margin:0}.seg button:last-child{border-radius:0 6px 6px 0}
+  .seg{display:flex}.seg button{border-radius:0;margin-left:-1px;min-height:32px;font-size:13px}.seg button:first-child{border-radius:6px 0 0 6px;margin:0}.seg button:last-child{border-radius:0 6px 6px 0}
   .seg [aria-pressed=true]{background:var(--ink);color:var(--bg)}
-  .near{display:flex;gap:6px;align-items:center;margin-left:auto}.near input{width:112px}.near select{width:auto}
+  .near{display:flex;gap:6px;align-items:center;margin-left:auto;padding:7px 0}.box{display:flex;background:var(--bg);border-radius:6px}.box>*{border:0;background:none}.go{border:0}.box select{border-left:1px solid var(--edge);border-radius:0}.zip{width:140px}
+  option{background:var(--bg);color:var(--ink)}
   .map{position:relative;overflow:hidden}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
   .zoom{position:absolute;right:10px;bottom:10px;display:grid;gap:4px}.zoom button{width:38px;padding:0;font-size:18px}
   .leg{position:absolute;left:10px;bottom:10px;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 10px;font-size:13px;max-width:calc(100% - 70px);pointer-events:none}
   .leg b{display:block;font-weight:600}.sw{display:flex;gap:2px;margin-top:4px}.sw span{width:58px;white-space:nowrap;font-size:12px;color:var(--dim)}.sw i{display:block;height:9px}
   .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
-  .msg{position:absolute;inset:10px 10px auto;padding:8px 12px;background:var(--soft);border:1px solid var(--edge);border-radius:6px}
+  .msg{position:absolute;inset:52px 10px auto;padding:8px 12px;background:var(--soft);border:1px solid var(--edge);border-radius:6px}
   .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:6px;font-size:13px;max-width:230px;z-index:2}.tip b{display:block}
-  .side{border-left:1px solid var(--edge);overflow:auto;padding:12px 14px}
-  .side h3{font-size:14px;margin:16px 0 6px}.scope{display:flex;justify-content:space-between;gap:8px;align-items:start}.scope strong{font-size:15px}.scope button{flex:none}
+  .side{border-left:1px solid var(--edge);overflow:auto;padding:16px}
+  .side h3{font-size:14px;margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--edge)}.scope{display:flex;justify-content:space-between;gap:8px;align-items:start}.scope strong{font-size:15px}.scope button{flex:none}
   .big{font-size:30px;line-height:1.1;font-weight:650;margin:4px 0 0}.dim{color:var(--dim);font-size:13px}
-  .row{display:block;width:100%;text-align:left;border:0;padding:5px 6px;min-height:0;border-radius:5px}.row span{display:flex;justify-content:space-between;gap:10px}
+  .row{display:block;width:calc(100% + 12px);margin:0 -6px;text-align:left;border:0;padding:6px;min-height:0;border-radius:5px}.row span{display:flex;justify-content:space-between;gap:10px}
   .row i{display:block;height:6px;background:var(--mark);border-radius:0 3px 3px 0;margin-top:3px;min-width:2px}
-  .row[aria-pressed=true]{background:var(--soft)}.row[aria-pressed=true] i,.hot .row[data-p] i{background:var(--pick)}
+  .row[aria-pressed=true]{background:var(--soft)}.hot .row[data-p] i{background:var(--hi)}.hot .row[data-s][aria-pressed=false] i{opacity:.35}
+  .more{width:100%;margin-top:4px;font-size:13px}
   details{margin-top:16px;border-top:1px solid var(--edge);padding-top:10px}summary{cursor:pointer}
-  .per{display:flex;gap:6px;align-items:center;cursor:pointer}.per input{min-height:0;width:18px;height:18px;accent-color:var(--mark)}
   .set{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.set label{font-size:13px;color:var(--dim)}.set select{width:100%;color:var(--ink);padding:4px 6px}
   .copy{width:100%;margin-top:10px}
   [hidden]{display:none!important}
-  @container (max-width:700px){.w{grid-template:auto minmax(0,1.35fr) minmax(0,1fr)/minmax(0,1fr)}.side{border-left:0;border-top:1px solid var(--edge)}.near{margin-left:0}}
+  @container (max-width:700px){.w{grid-template:auto minmax(0,1.35fr) minmax(0,1fr)/minmax(0,1fr)}.side{border-left:0;border-top:1px solid var(--edge)}.near{margin-left:0;width:100%;padding-top:0}.box{flex:1}.zip{flex:1;width:0}}
   </style>
   <div class="w"><div class="bar">
-    <select class="metric" aria-label="Measure"></select>
-    <div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button><button data-v="gap" class="cen">Untapped</button></div>
-    <label class="cen per"><input type="checkbox" class="ph"> Per home</label>
-    <form class="near"><input class="zip" placeholder="ZIP or postal" aria-label="ZIP or postal code" autocomplete="off"><select class="mi" aria-label="Radius"><option value="25">25 mi<option value="50" selected>50 mi<option value="100">100 mi<option value="250">250 mi</select><button>Find nearby</button></form>
+    <div class="tabs cen" role="group" aria-label="Mode"><button data-m="explore">Explore</button><button data-m="gap">Untapped</button></div>
+    <label class="pick">Measure <select class="metric"></select></label>
+    <form class="near"><span class="box"><input class="zip" placeholder="Search near a ZIP" aria-label="Search near a ZIP code" autocomplete="off"><select class="mi" aria-label="Distance"><option value="25">25 miles<option value="50" selected>50 miles<option value="100">100 miles<option value="250">250 miles</select></span><button class="go">Search</button></form>
   </div>
-  <div class="map"><canvas></canvas><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">&minus;</button><button data-z="0" aria-label="Fit all data" title="Fit all data">&#10530;</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
+  <div class="map"><canvas></canvas><div class="opts"><div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button></div><div class="seg per cen" role="group" aria-label="Show as"><button data-h="0">Total</button><button data-h="1">Per home</button></div></div><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">&minus;</button><button data-z="0" aria-label="Fit all data" title="Fit all data">&#10530;</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
   <div class="side"></div></div>`;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
@@ -215,10 +234,21 @@
     }
     setRows(rows, measures) {
       this.rows = rows; this.measures = measures; this.metric = Math.min(this.metric, Math.max(0, measures.length - 1));
-      this.service = this.scope = null;
+      this.service = this.scope = null; this.assignColors();
       this.$('.metric').innerHTML = measures.map((m, i) => `<option value="${i}">${esc(m.label)}`).join('');
       this.$('.metric').value = this.metric;
       this.match(); this.fit();
+    }
+    // Remembers each service's slot for as long as the story is open.
+    assignColors() {
+      const tot = {}; for (const x of this.rows) tot[x.service] = (tot[x.service] || 0) + (x.values[0] || 0);
+      const names = Object.keys(tot).sort((a, b) => tot[b] - tot[a]);
+      if (!this.slots || !names.some(x => this.slots.has(x))) this.slots = new Map(SERVICE_ORDER.slice(0, 6).map((x, i) => [x, i]));
+      for (const x of names) if (!this.slots.has(x) && this.slots.size < 6) this.slots.set(x, this.slots.size);
+    }
+    color(service) {
+      const t = this.props.theme === 'dark' ? 'dark' : 'light', i = this.slots?.get(service);
+      return i == null ? (t === 'dark' ? '#8b968c' : '#7c857e') : SERVICE_COLORS[t][i];
     }
     async start() {
       if (this.started) return; this.started = true;
@@ -351,7 +381,9 @@
     }
     draw() { this.raf ||= requestAnimationFrame(() => { this.raf = 0; this.paint(); }); }
     refresh() {
-      this.$('.ph').checked = this.perHome; this.$('.per').hidden = !this.census || this.type === 'gap';
+      const gap = this.type === 'gap'; if (!gap) this.lastType = this.type; // so Explore returns to the map you left
+      this.$('.opts').hidden = gap; this.shadowRoot.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', (b.dataset.m === 'gap') === gap));
+      this.shadowRoot.querySelectorAll('[data-h]').forEach(b => b.setAttribute('aria-pressed', (b.dataset.h === '1') === this.perHome));
       const w = this.$('.w'); w.classList.toggle('dark', this.props.theme === 'dark');
       this.shadowRoot.querySelectorAll('[data-v]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === this.props.mapType));
       this.$('.tip').hidden = true; this.panel(); this.draw();
@@ -417,12 +449,12 @@
             const x = this.rate(p); c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = x == null ? T.rest : T.ramp[bins.of(x)]; c.globalAlpha = .88; c.fill(); c.globalAlpha = 1; c.lineWidth = 1; c.strokeStyle = T.line; c.stroke(); marks.push({ p, q, r }); continue;
           }
           c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = this.service ? T.rest : T.mark; c.globalAlpha = this.service ? .45 : .68; c.fill(); c.globalAlpha = 1; c.lineWidth = 1.2; c.strokeStyle = T.halo; c.stroke();
-          const x = this.service ? this.val(p) : 0; if (x > 0) { c.beginPath(); c.arc(...q, Math.min(r, rad(x)), 0, 7); c.fillStyle = T.pick; c.globalAlpha = .9; c.fill(); c.globalAlpha = 1; }
+          const x = this.service ? this.val(p) : 0; if (x > 0) { c.beginPath(); c.arc(...q, Math.min(r, rad(x)), 0, 7); c.fillStyle = this.color(this.service); c.globalAlpha = .9; c.fill(); c.globalAlpha = 1; }
           marks.push({ p, q, r });
         }
       }
       if (type === 'gap') {
-        c.fillStyle = T.mark; c.globalAlpha = .55;
+        c.fillStyle = T.here; c.globalAlpha = .6;
         for (const p of this.pts) if (p.tot[this.metric] > 0) { const q = scr(p.xy); if (on(q, 3)) { c.beginPath(); c.arc(...q, 2.2, 0, 7); c.fill(); } }
         const { list } = this.findGaps(), top = list.reduce((m, z) => Math.max(m, z.homes), 1), big = Math.max(5, Math.min(20, 5 + v.k * UNIT_PER_MILE * 6));
         c.lineWidth = 1; c.strokeStyle = T.halo;
@@ -438,9 +470,9 @@
     legend(T, type, bins, max) {
       const m = esc(this.measures[this.metric]?.label || ''), leg = this.$('.leg'); leg.hidden = !this.pts.length;
       const per = this.perHome ? ' per owner-occupied home' : '';
-      const h = type === 'gap' ? `<b>Untapped ZIP codes</b><span class="dot" style="background:${T.pick}"></span>Untapped, sized by homes <span class="dot" style="background:${T.mark};margin-left:8px"></span>Has customers`
+      const h = type === 'gap' ? `<b>Untapped ZIP codes</b><span class="dot" style="background:${T.pick}"></span>Untapped, sized by homes <span class="dot" style="background:${T.here};margin-left:8px"></span>Has customers`
         : type === 'bubble' && !this.perHome
-        ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${T.pick}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All services` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
+        ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${this.color(this.service)}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All services` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
         : `<b>${m}${per}${this.service ? ', ' + esc(this.service) : ''}</b>${type === 'bubble' ? '<span class="dim">Bubble size shows the total</span>' : ''}<div class="sw">${T.ramp.map((x, i) => { const lo = [0, ...bins.cuts]; const j = lo.findIndex((_, z) => Math.round(z * 4 / Math.max(1, bins.cuts.length)) === i); return j < 0 ? '' : `<span><i style="background:${x}"></i>${j ? this.fmtShade(lo[j]) + '+' : 'Low'}</span>`; }).join('')}</div>`;
       if (h !== this.legHtml) leg.innerHTML = this.legHtml = h;
     }
@@ -448,16 +480,20 @@
     // --- side panel ---
     panel() {
       const box = this.$('.side'), at = this.type + (this.scope?.name || ''); if (at !== this.panelAt) { this.panelAt = at; box.scrollTop = 0; }
-      box.classList.toggle('hot', !!this.service); if (!this.geo || !this.measures.length) { box.innerHTML = '<p class="dim">Add a ZIP code dimension and a measure to see the map.</p>'; return; }
-      if (this.type === 'gap') { box.classList.add('hot'); box.innerHTML = this.gapPanel(); return; }
+      box.classList.toggle('hot', !!this.service); box.style.setProperty('--hi', this.service ? this.color(this.service) : 'var(--pick)'); if (!this.geo || !this.measures.length) { box.innerHTML = '<p class="dim">Add a ZIP code dimension and a measure to see the map.</p>'; return; }
+      if (this.type === 'gap') { box.classList.add('hot'); box.style.setProperty('--hi', 'var(--pick)'); box.innerHTML = this.gapPanel(); return; }
       const list = this.scope ? this.scope.kids : this.pts, t = this.sum(list), all = this.sum(this.pts), m = this.metric;
       const svc = Object.entries(t.svc).map(([s, x]) => [s, x[m]]).sort((a, b) => b[1] - a[1]), top = [...list].sort((a, b) => this.val(b) - this.val(a)).slice(0, 8);
       const homes = this.census && this.homesIn(list);
-      this.top = top; this.svcList = svc; const smax = Math.max(...svc.map(s => s[1]), 1), tmax = Math.max(top[0] ? this.val(top[0]) : 1, 1);
+      this.top = top; this.svcList = svc;
+      // Named colors first, then everything else folded away until asked for.
+      const main = svc.filter(x => this.slots.has(x[0])), rest = svc.filter(x => !this.slots.has(x[0])), open = this.openRest || !main.length || rest.some(x => x[0] === this.service);
+      const bar = ([s, x]) => `<button class="row" data-s="${svc.findIndex(y => y[0] === s)}" aria-pressed="${s === this.service}"><span><span style="display:block"><i class="sq" style="display:inline-block;width:10px;height:10px;margin:0 7px 0 0;border-radius:2px;background:${this.color(s)}"></i>${esc(s)}</span><b>${this.fmt(x)}</b></span><i style="width:${Math.max(0, 100 * x / smax)}%;background:${this.color(s)}"></i></button>`;
+      const smax = Math.max(...svc.map(s => s[1]), 1), tmax = Math.max(top[0] ? this.val(top[0]) : 1, 1);
       const bad = this.bad.reduce((s, p) => s + p.tot[m], 0);
       box.innerHTML = `<div class="scope"><strong>${esc(this.scope?.name || 'All locations')}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
         <p class="big">${this.fmt(this.val(t))}</p><p class="dim" style="margin:2px 0 0">${esc(this.measures[m].label)}${this.service ? ', ' + esc(this.service) : ''} across ${list.length.toLocaleString('en-US')} ZIP or postal areas${this.scope && this.val(all) ? `, ${(100 * this.val(t) / this.val(all)).toFixed(1)}% of total` : ''}${homes ? `. ${this.fmtRate(this.val(t) / homes)} per owner-occupied home in ${this.scope?.ring || this.scope?.st ? 'this area' : 'these ZIPs'}` : ''}</p>
-        ${svc.length > 1 ? `<h3>Service mix <span class="dim">(select to highlight)</span></h3>${svc.map(([s, x], i) => `<button class="row" data-s="${i}" aria-pressed="${s === this.service}"><span>${esc(s)}<b>${this.fmt(x)}</b></span><i style="width:${Math.max(0, 100 * x / smax)}%"></i></button>`).join('')}` : ''}
+        ${svc.length > 1 ? `<h3>Service mix <span class="dim">(select to highlight)</span></h3>${main.map(bar).join('')}${rest.length ? (open ? rest.map(bar).join('') : '') + (main.length ? `<button class="more" data-more>${open ? 'Show fewer' : `Show ${rest.length} more services (${this.fmt(rest.reduce((n, x) => n + x[1], 0))})`}</button>` : '') : ''}` : ''}
         <h3>Top locations</h3>${top.filter(p => this.val(p) > 0).map((p, i) => `<button class="row" data-p="${i}"><span>${esc(this.name(p))}<b>${this.fmt(this.val(p))}</b></span><i style="width:${100 * this.val(p) / tmax}%"></i></button>`).join('') || '<p class="dim">Nothing here for this selection.</p>'}
         ${this.bad.length ? `<details${this.openBad ? ' open' : ''}><summary>${this.bad.length} code${this.bad.length > 1 ? 's' : ''} not on the map (${this.fmt(bad)})</summary><p class="dim">These did not match a known ZIP or postal code: ${this.bad.slice(0, 30).map(p => esc(p.code)).join(', ')}${this.bad.length > 30 ? '…' : ''}. The totals above leave them out.</p></details>` : ''}`;
     }
@@ -473,7 +509,7 @@
       return `<div class="scope"><strong>Untapped ZIPs${this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
         <p class="big">${list.length.toLocaleString('en-US')}</p><p class="dim" style="margin:2px 0 0">with ${homes.toLocaleString('en-US')} owner-occupied homes</p>
         <div class="set">${pick('income', 'Median income', [[0, 'Any'], [50000, '$50K+'], [75000, '$75K+'], [100000, '$100K+'], [125000, '$125K+'], [150000, '$150K+']])}${pick('homes', 'Owner homes', [[200, '200+'], [500, '500+'], [1000, '1,000+'], [2500, '2,500+'], [5000, '5,000+']])}
-        ${pick('near', 'Near customers', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Sales today', [['none', 'None'], ['few', 'None or low']])}
+        ${pick('near', 'Customers within', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Current sales', [['none', 'None'], ['few', 'None or low']])}
         ${this.services.length > 1 ? `<span style="grid-column:1/-1">${pick('service', 'Service', [['', 'All services'], ...this.services.map(x => [x, x])])}</span>` : ''}</div>
         <h3>Biggest opportunities</h3><p class="dim" style="margin:0 0 6px">Potential ${esc(m.toLowerCase())} if you reached your typical ${this.fmtRate(typical)} per home. A rough guide for ranking, not a forecast.</p>
         ${top.map((z, i) => `<button class="row" data-p="${i}"><span>${esc(`${z.city}, ${z.st} ${z.code}`)}<b>${this.fmt(z.pot)}</b></span><i style="width:${Math.max(0, 100 * z.pot / max)}%"></i><span class="dim">${z.homes.toLocaleString('en-US')} homes, ${z.income ? '$' + Math.round(z.income / 1000) + 'K income' : 'income not published'}</span></button>`).join('') || '<p class="dim">No ZIPs match. Try a lower income or a wider distance.</p>'}
@@ -520,7 +556,7 @@
         if (p.pot != null) tip.innerHTML = `<b>${esc(`${p.city}, ${p.st} ${p.code}`)}</b>${p.homes.toLocaleString('en-US')} owner-occupied homes<br>${p.income ? 'Median income $' + p.income.toLocaleString('en-US') + '<br>' : ''}${esc(this.measures[this.metric].label)} today: ${this.fmt(p.now)}<br>Potential: ${this.fmt(p.pot)}`;
         else {
           const s = Object.entries(p.svc).sort((a, b) => b[1][this.metric] - a[1][this.metric])[0], x = this.census ? this.rate(p) : null;
-          tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${x != null ? `Per home: ${this.fmtRate(x)}<br>` : ''}${s && this.services.length > 1 ? 'Biggest service: ' + esc(s[0]) : ''}`;
+          tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${x != null ? `Per home: ${this.fmtRate(x)}<br>` : ''}${s && this.services.length > 1 ? `<i class="dot" style="background:${this.color(s[0])}"></i>Biggest service: ${esc(s[0])}` : ''}`;
         }
         tip.hidden = false; tip.style.left = Math.max(4, Math.min(q[0] + 14, this.W - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(4, q[1] + 14 + tip.offsetHeight > this.H ? q[1] - tip.offsetHeight - 10 : q[1] + 14) + 'px';
       };
@@ -541,8 +577,13 @@
       cv.addEventListener('wheel', e => { e.preventDefault(); this.zoom(2 ** (-e.deltaY * (e.deltaMode ? .05 : .002)), ...pos(e)); }, { passive: false });
       cv.addEventListener('dblclick', e => this.zoom(2, ...pos(e)));
       this.$('.zoom').addEventListener('click', e => { const z = e.target.dataset.z; if (z) +z ? this.zoom(+z) : this.fit(); });
-      this.$('.seg').addEventListener('click', e => { if (e.target.dataset.v) { this.props.mapType = e.target.dataset.v; tip.hidden = true; if (this.type === 'gap' && this.scope && !this.scope.ring && !this.scope.st) this.select(null); this.refresh(); } });
-      this.$('.ph').addEventListener('change', e => { this.perHome = e.target.checked; this.refresh(); });
+      this.$('.seg').addEventListener('click', e => { if (e.target.dataset.v) { this.props.mapType = e.target.dataset.v; this.refresh(); } });
+      this.$('.tabs').addEventListener('click', e => {
+        const m = e.target.dataset.m; if (!m) return;
+        this.props.mapType = m === 'gap' ? 'gap' : this.lastType || 'bubble';
+        if (this.type === 'gap' && this.scope && !this.scope.ring && !this.scope.st) this.select(null); else this.refresh();
+      });
+      this.$('.per').addEventListener('click', e => { if (e.target.dataset.h) { this.perHome = e.target.dataset.h === '1'; this.refresh(); } });
       this.$('.side').addEventListener('change', e => {
         const k = e.target.dataset.g; if (!k) return;
         if (k === 'service') this.service = e.target.value || null; else this.gap[k] = k === 'show' ? e.target.value : +e.target.value;
@@ -555,6 +596,7 @@
       this.$('.side').addEventListener('click', e => {
         const b = e.target.closest('button'); if (!b) return;
         if ('clear' in b.dataset) return this.select(null);
+        if ('more' in b.dataset) { this.openRest = !this.openRest; if (!this.openRest && !this.slots.has(this.service)) this.service = null; return this.refresh(); }
         if ('copy' in b.dataset) return this.copyGaps(b);
         if (b.dataset.s) { const s = this.svcList[b.dataset.s][0]; this.service = this.service === s ? null : s; this.refresh(); this.$(`[data-s="${this.svcList.findIndex(x => x[0] === s)}"]`)?.focus(); }
         if (b.dataset.p) { const p = this.top[b.dataset.p]; this.moved = true; this.view = { k: 9, x: this.W / 2 - 9 * p.xy[0], y: this.H / 2 - 9 * p.xy[1] }; this.draw(); }
