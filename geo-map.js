@@ -119,6 +119,7 @@
   const R = Math.PI / 180, p1 = 30 * R, p2 = 58 * R, n = (Math.sin(p1) + Math.sin(p2)) / 2;
   const C = Math.cos(p1) ** 2 + 2 * n * Math.sin(p1), r0 = Math.sqrt(C - 2 * n * Math.sin(45 * R)) / n;
   const UNIT_PER_MILE = 1000 / 3959;
+  const MAX_FILTER = 2500; // ZIPs in one story filter; enough for any state, small enough to stay quick
   function project(lat, lon) {
     const th = n * ((((lon + 96 + 540) % 360) - 180) * R), r = Math.sqrt(Math.max(0, C - 2 * n * Math.sin(lat * R))) / n;
     return [1000 * r * Math.sin(th), -1000 * (r0 - r * Math.cos(th))];
@@ -178,6 +179,7 @@
   .more{width:100%;margin-top:4px;font-size:13px}
   details{margin-top:16px;border-top:1px solid var(--edge);padding-top:10px}summary{cursor:pointer}
   .set{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.set label{font-size:13px;color:var(--dim)}.set select{width:100%;color:var(--ink);padding:4px 6px}
+  .note{display:inline-block;margin:6px 0 2px;padding:3px 9px;border-radius:5px;background:var(--yellow);color:#202022;font-size:13px;font-weight:600}
   .copy{width:100%;margin-top:10px}
   [hidden]{display:none!important}
   @container (max-width:700px){.w{grid-template:auto minmax(0,1.35fr) minmax(0,1fr)/minmax(0,1fr)}.side{border-left:0;border-top:1px solid var(--edge)}.near{margin-left:0;width:100%;padding-top:0}.box{flex:1}.zip{flex:1;width:0}}
@@ -224,20 +226,34 @@
     // Turns SAC's data shape into plain rows. Feed ids come from geo-map.json.
     readBinding(b) {
       this.binding = b;
-      if (!b || b.state !== 'success' || !b.data) return;
+      if (!b || b.state !== 'success' || !b.data || b.data === this.lastData) return;
+      this.lastData = b.data; this.locationDim = b.metadata?.dimensions?.[b.metadata?.feeds?.location?.values?.[0] || 'location_0']?.id;
       const keys = b.metadata?.feeds?.measures?.values || [];
       const rows = b.data.filter(r => r.location_0).map(r => ({
-        zip: r.location_0.id && cleanCode(r.location_0.id) ? r.location_0.id : r.location_0.label,
+        zip: r.location_0.id && cleanCode(r.location_0.id) ? r.location_0.id : r.location_0.label, id: r.location_0.id,
         service: r.service_0?.label || 'All', values: keys.map(k => Number(r[k]?.raw) || 0)
       }));
-      this.setRows(rows, keys.map(k => ({ label: b.metadata.mainStructureMembers?.[k]?.label || k })));
+      this.setRows(rows, keys.map(k => ({ label: b.metadata.mainStructureMembers?.[k]?.label || k })), this.fieldName(b.metadata));
     }
-    setRows(rows, measures) {
+    // The name of whatever field sits in the breakdown slot, such as "Region".
+    fieldName(meta) {
+      const key = meta?.feeds?.service?.values?.[0] || 'service_0', d = meta?.dimensions?.[key];
+      return d?.description || d?.label || d?.id;
+    }
+    setRows(rows, measures, field) {
+      this.field = field || 'Breakdown';
       this.rows = rows; this.measures = measures; this.metric = Math.min(this.metric, Math.max(0, measures.length - 1));
-      this.service = this.scope = null; this.assignColors();
+      const was = this.scope, svc = this.service; this.scope = null; this.assignColors();
+      this.service = rows.some(x => x.service === svc) ? svc : null;
       this.$('.metric').innerHTML = measures.map((m, i) => `<option value="${i}">${esc(m.label)}`).join('');
       this.$('.metric').value = this.metric;
-      this.match(); this.fit();
+      this.match(); if (was) this.keepScope(was);
+      if (!this.moved) this.fit(); this.refresh();
+    }
+    // New data arrives whenever another filter changes. Hold on to the selection if it still has data.
+    keepScope(was) {
+      const had = new Set(was.kids.map(p => p.code)), kids = this.pts.filter(p => was.ring ? miles(was.ll, p.ll) <= was.mi : was.st ? p.st === was.st : had.has(p.code));
+      if (kids.length) this.scope = { ...was, kids }; else this.select(null);
     }
     // Remembers each service's slot for as long as the story is open.
     assignColors() {
@@ -282,9 +298,9 @@
         const code = cleanCode(r.zip), pl = code && this.geo.places[code];
         const [map, key] = pl ? [by, code] : [bad, String(r.zip ?? '').trim() || '(blank)'];
         let p = map.get(key);
-        if (!p) { p = { code: key, tot: this.measures.map(() => 0), svc: {} }; if (pl) { p.ll = pl; p.xy = project(pl[0], pl[1]); p.city = pl[2]; p.st = pl[3]; } map.set(key, p); }
+        if (!p) { p = { code: key, tot: this.measures.map(() => 0), svc: {}, ids: new Set() }; if (pl) { p.ll = pl; p.xy = project(pl[0], pl[1]); p.city = pl[2]; p.st = pl[3]; } map.set(key, p); }
         const s = p.svc[r.service] ||= this.measures.map(() => 0);
-        r.values.forEach((v, i) => { p.tot[i] += v; s[i] += v; });
+        p.ids.add(r.id ?? r.zip); r.values.forEach((v, i) => { p.tot[i] += v; s[i] += v; });
       }
       this.pts = [...by.values()]; this.bad = [...bad.values()];
       // Zoomed out, US ZIPs are grouped by their first 3 digits (Canada: first 2 characters) so bubbles don't pile up.
@@ -472,7 +488,7 @@
       const per = this.perHome ? ' per owner-occupied home' : '';
       const h = type === 'gap' ? `<b>Untapped ZIP codes</b><span class="dot" style="background:${T.pick}"></span>Untapped, sized by homes <span class="dot" style="background:${T.here};margin-left:8px"></span>Has customers`
         : type === 'bubble' && !this.perHome
-        ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${this.color(this.service)}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All services` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
+        ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${this.color(this.service)}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
         : `<b>${m}${per}${this.service ? ', ' + esc(this.service) : ''}</b>${type === 'bubble' ? '<span class="dim">Bubble size shows the total</span>' : ''}<div class="sw">${T.ramp.map((x, i) => { const lo = [0, ...bins.cuts]; const j = lo.findIndex((_, z) => Math.round(z * 4 / Math.max(1, bins.cuts.length)) === i); return j < 0 ? '' : `<span><i style="background:${x}"></i>${j ? this.fmtShade(lo[j]) + '+' : 'Low'}</span>`; }).join('')}</div>`;
       if (h !== this.legHtml) leg.innerHTML = this.legHtml = h;
     }
@@ -491,9 +507,9 @@
       const bar = ([s, x]) => `<button class="row" data-s="${svc.findIndex(y => y[0] === s)}" aria-pressed="${s === this.service}"><span><span style="display:block"><i class="sq" style="display:inline-block;width:10px;height:10px;margin:0 7px 0 0;border-radius:2px;background:${this.color(s)}"></i>${esc(s)}</span><b>${this.fmt(x)}</b></span><i style="width:${Math.max(0, 100 * x / smax)}%;background:${this.color(s)}"></i></button>`;
       const smax = Math.max(...svc.map(s => s[1]), 1), tmax = Math.max(top[0] ? this.val(top[0]) : 1, 1);
       const bad = this.bad.reduce((s, p) => s + p.tot[m], 0);
-      box.innerHTML = `<div class="scope"><strong>${esc(this.scope?.name || 'All locations')}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
+      box.innerHTML = `<div class="scope"><strong>${esc(this.scope?.name || 'All locations')}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>${this.filtering ? `<p class="note">${esc(this.filtering)}</p>` : ''}
         <p class="big">${this.fmt(this.val(t))}</p><p class="dim" style="margin:2px 0 0">${esc(this.measures[m].label)}${this.service ? ', ' + esc(this.service) : ''} across ${list.length.toLocaleString('en-US')} ZIP or postal areas${this.scope && this.val(all) ? `, ${(100 * this.val(t) / this.val(all)).toFixed(1)}% of total` : ''}${homes ? `. ${this.fmtRate(this.val(t) / homes)} per owner-occupied home in ${this.scope?.ring || this.scope?.st ? 'this area' : 'these ZIPs'}` : ''}</p>
-        ${svc.length > 1 ? `<h3>Service mix <span class="dim">(select to highlight)</span></h3>${main.map(bar).join('')}${rest.length ? (open ? rest.map(bar).join('') : '') + (main.length ? `<button class="more" data-more>${open ? 'Show fewer' : `Show ${rest.length} more services (${this.fmt(rest.reduce((n, x) => n + x[1], 0))})`}</button>` : '') : ''}` : ''}
+        ${svc.length > 1 ? `<h3>${esc(this.field)} <span class="dim">(select to highlight)</span></h3>${main.map(bar).join('')}${rest.length ? (open ? rest.map(bar).join('') : '') + (main.length ? `<button class="more" data-more>${open ? 'Show fewer' : `Show ${rest.length} more (${this.fmt(rest.reduce((n, x) => n + x[1], 0))})`}</button>` : '') : ''}` : ''}
         <h3>Top locations</h3>${top.filter(p => this.val(p) > 0).map((p, i) => `<button class="row" data-p="${i}"><span>${esc(this.name(p))}<b>${this.fmt(this.val(p))}</b></span><i style="width:${100 * this.val(p) / tmax}%"></i></button>`).join('') || '<p class="dim">Nothing here for this selection.</p>'}
         ${this.bad.length ? `<details${this.openBad ? ' open' : ''}><summary>${this.bad.length} code${this.bad.length > 1 ? 's' : ''} not on the map (${this.fmt(bad)})</summary><p class="dim">These did not match a known ZIP or postal code: ${this.bad.slice(0, 30).map(p => esc(p.code)).join(', ')}${this.bad.length > 30 ? '…' : ''}. The totals above leave them out.</p></details>` : ''}`;
     }
@@ -506,11 +522,11 @@
     gapPanel() {
       const g = this.gap, { list, typical } = this.findGaps(), pick = (k, label, opts) => `<label>${label}<select data-g="${k}">${opts.map(([v, t]) => `<option value="${esc(v)}"${String(k === 'service' ? this.service ?? '' : g[k]) === String(v) ? ' selected' : ''}>${esc(t)}`).join('')}</select></label>`;
       const top = this.top = list.slice(0, 15), m = this.measures[this.metric].label, max = top[0]?.pot || 1, homes = list.reduce((n, z) => n + z.homes, 0);
-      return `<div class="scope"><strong>Untapped ZIPs${this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
+      return `<div class="scope"><strong>Untapped ZIPs${this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>${this.filtering ? `<p class="note">${esc(this.filtering)}</p>` : ''}
         <p class="big">${list.length.toLocaleString('en-US')}</p><p class="dim" style="margin:2px 0 0">with ${homes.toLocaleString('en-US')} owner-occupied homes</p>
         <div class="set">${pick('income', 'Median income', [[0, 'Any'], [50000, '$50K+'], [75000, '$75K+'], [100000, '$100K+'], [125000, '$125K+'], [150000, '$150K+']])}${pick('homes', 'Owner homes', [[200, '200+'], [500, '500+'], [1000, '1,000+'], [2500, '2,500+'], [5000, '5,000+']])}
         ${pick('near', 'Customers within', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Current sales', [['none', 'None'], ['few', 'None or low']])}
-        ${this.services.length > 1 ? `<span style="grid-column:1/-1">${pick('service', 'Service', [['', 'All services'], ...this.services.map(x => [x, x])])}</span>` : ''}</div>
+        ${this.services.length > 1 ? `<span style="grid-column:1/-1">${pick('service', esc(this.field), [['', 'All'], ...this.services.map(x => [x, x])])}</span>` : ''}</div>
         <h3>Biggest opportunities</h3><p class="dim" style="margin:0 0 6px">Potential ${esc(m.toLowerCase())} if you reached your typical ${this.fmtRate(typical)} per home. A rough guide for ranking, not a forecast.</p>
         ${top.map((z, i) => `<button class="row" data-p="${i}"><span>${esc(`${z.city}, ${z.st} ${z.code}`)}<b>${this.fmt(z.pot)}</b></span><i style="width:${Math.max(0, 100 * z.pot / max)}%"></i><span class="dim">${z.homes.toLocaleString('en-US')} homes, ${z.income ? '$' + Math.round(z.income / 1000) + 'K income' : 'income not published'}</span></button>`).join('') || '<p class="dim">No ZIPs match. Try a lower income or a wider distance.</p>'}
         ${list.length ? `<button class="copy" data-copy>Copy all ${list.length.toLocaleString('en-US')} for Excel</button>` : ''}
@@ -526,8 +542,32 @@
       }
       btn.textContent = ok ? 'Copied. Paste into Excel.' : 'Copying is blocked here';
     }
+    // --- story filter ---
+    // SAC calls this linked analysis. It only works if the story designer has turned on
+    // "Filter on Data Point Selection" for this widget; otherwise clicks just update the map.
+    filterStory(scope) {
+      this.filtering = null;
+      try {
+        const la = this.dataBindings?.getDataBinding('geoData')?.getLinkedAnalysis?.();
+        if (!la || !la.isDataPointSelectionEnabled()) return;
+        const fail = e => { this.filtering = 'The story filter did not work: ' + (e?.message || e); this.panel(); };
+        const ids = scope ? scope.kids.flatMap(p => [...p.ids]) : [];
+        if (!ids.length || !this.locationDim) { Promise.resolve(la.removeFilters()).catch(fail); if (scope && ids.length) fail('SAC did not name the ZIP field'); return; }
+        if (ids.length > MAX_FILTER) { // a stale filter would mislead, so drop it
+          Promise.resolve(la.removeFilters()).catch(fail);
+          this.filtering = `Too many ZIPs to filter the story (${ids.length.toLocaleString('en-US')}, limit ${MAX_FILTER.toLocaleString('en-US')}). Try a smaller area.`; return;
+        }
+        const pick = ids.map(id => ({ [this.locationDim]: id }));
+        this.filtering = 'Filtering the story';
+        Promise.resolve(la.setFilters(pick.length === 1 ? pick[0] : pick)).catch(fail);
+      } catch (e) { this.filtering = 'The story filter did not work: ' + e.message; }
+    }
+    clear() {
+      const back = this.back; this.back = null; if (back) { this.view = back; }
+      this.select(null);
+    }
     select(scope) {
-      this.scope = scope; const codes = (scope?.kids || []).map(p => p.code).join(',');
+      this.scope = scope; this.filterStory(scope); const codes = (scope?.kids || []).map(p => p.code).join(',');
       this.selectedCodes = codes; this.refresh();
       // Tells SAC the property changed, then fires the event a story script can react to.
       this.dispatchEvent(new CustomEvent('propertiesChanged', { detail: { properties: { selectedCodes: codes } } }));
@@ -556,7 +596,7 @@
         if (p.pot != null) tip.innerHTML = `<b>${esc(`${p.city}, ${p.st} ${p.code}`)}</b>${p.homes.toLocaleString('en-US')} owner-occupied homes<br>${p.income ? 'Median income $' + p.income.toLocaleString('en-US') + '<br>' : ''}${esc(this.measures[this.metric].label)} today: ${this.fmt(p.now)}<br>Potential: ${this.fmt(p.pot)}`;
         else {
           const s = Object.entries(p.svc).sort((a, b) => b[1][this.metric] - a[1][this.metric])[0], x = this.census ? this.rate(p) : null;
-          tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${x != null ? `Per home: ${this.fmtRate(x)}<br>` : ''}${s && this.services.length > 1 ? `<i class="dot" style="background:${this.color(s[0])}"></i>Biggest service: ${esc(s[0])}` : ''}`;
+          tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${x != null ? `Per home: ${this.fmtRate(x)}<br>` : ''}${s && this.services.length > 1 ? `<i class="dot" style="background:${this.color(s[0])}"></i>Top ${esc(this.field)}: ${esc(s[0])}` : ''}`;
         }
         tip.hidden = false; tip.style.left = Math.max(4, Math.min(q[0] + 14, this.W - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(4, q[1] + 14 + tip.offsetHeight > this.H ? q[1] - tip.offsetHeight - 10 : q[1] + 14) + 'px';
       };
@@ -572,7 +612,7 @@
         const p = this.hit(...q); cv.style.cursor = p ? 'pointer' : 'grab'; if (!p) { tip.hidden = true; return; }
         show(p, q);
       });
-      const up = e => { const had = fingers.delete(e.pointerId); if (e.type === 'pointerup' && had && gone <= 4) { const p = this.hit(...pos(e)); p?.pot != null ? show(p, pos(e)) : p ? this.select({ name: this.name(p), kids: p.kids || [p], st: p.states && p.st }) : this.scope && this.select(null); } };
+      const up = e => { const had = fingers.delete(e.pointerId); if (e.type === 'pointerup' && had && gone <= 4) { const p = this.hit(...pos(e)); p?.pot != null ? show(p, pos(e)) : p && this.name(p) !== this.scope?.name ? this.select({ name: this.name(p), kids: p.kids || [p], st: p.states && p.st }) : this.scope && this.clear(); } };
       cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('pointerleave', () => tip.hidden = true);
       cv.addEventListener('wheel', e => { e.preventDefault(); this.zoom(2 ** (-e.deltaY * (e.deltaMode ? .05 : .002)), ...pos(e)); }, { passive: false });
       cv.addEventListener('dblclick', e => this.zoom(2, ...pos(e)));
@@ -595,11 +635,11 @@
       this.$('.side').addEventListener('toggle', e => { this.openBad = e.target.open; }, true);
       this.$('.side').addEventListener('click', e => {
         const b = e.target.closest('button'); if (!b) return;
-        if ('clear' in b.dataset) return this.select(null);
+        if ('clear' in b.dataset) return this.clear();
         if ('more' in b.dataset) { this.openRest = !this.openRest; if (!this.openRest && !this.slots.has(this.service)) this.service = null; return this.refresh(); }
         if ('copy' in b.dataset) return this.copyGaps(b);
         if (b.dataset.s) { const s = this.svcList[b.dataset.s][0]; this.service = this.service === s ? null : s; this.refresh(); this.$(`[data-s="${this.svcList.findIndex(x => x[0] === s)}"]`)?.focus(); }
-        if (b.dataset.p) { const p = this.top[b.dataset.p]; this.moved = true; this.view = { k: 9, x: this.W / 2 - 9 * p.xy[0], y: this.H / 2 - 9 * p.xy[1] }; this.draw(); }
+        if (b.dataset.p) { const p = this.top[b.dataset.p]; if (p.pot == null) { this.back ||= { ...this.view }; } this.moved = true; this.view = { k: 9, x: this.W / 2 - 9 * p.xy[0], y: this.H / 2 - 9 * p.xy[1] }; p.pot == null ? this.select({ name: this.name(p), kids: [p] }) : this.draw(); }
       });
     }
   }

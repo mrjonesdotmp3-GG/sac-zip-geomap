@@ -6,7 +6,8 @@
   "eula": "",
   "license": "",
   "id": "com.alec.zipgeomap",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "supportsLinkedAnalysisFilterOnSelection": true,
   "icon": "",
   "supportsMobile": true,
   "webcomponents": [
@@ -19,16 +20,34 @@
     }
   ],
   "properties": {
-    "width": { "type": "integer", "default": 1000 },
-    "height": { "type": "integer", "default": 600 },
+    "width": {
+      "type": "integer",
+      "default": 1000
+    },
+    "height": {
+      "type": "integer",
+      "default": 600
+    },
     "dataUrl": {
       "type": "string",
       "description": "Address of geo-data.json, the ZIP lookup and outlines",
       "default": "https://mrjonesdotmp3-gg.github.io/sac-zip-geomap/geo-data.json"
     },
-    "mapType": { "type": "string", "description": "bubble, hex or state", "default": "bubble" },
-    "theme": { "type": "string", "description": "light or dark", "default": "light" },
-    "selectedCodes": { "type": "string", "description": "Codes in the current selection, comma separated", "default": "" }
+    "mapType": {
+      "type": "string",
+      "description": "bubble, hex, state or gap (the Untapped tab)",
+      "default": "bubble"
+    },
+    "theme": {
+      "type": "string",
+      "description": "light or dark",
+      "default": "light"
+    },
+    "selectedCodes": {
+      "type": "string",
+      "description": "Codes in the current selection, comma separated",
+      "default": ""
+    }
   },
   "methods": {
     "getSelectedCodes": {
@@ -38,14 +57,28 @@
     }
   },
   "events": {
-    "onSelect": { "description": "Fires when someone selects a location, a state or a radius" }
+    "onSelect": {
+      "description": "Fires when someone selects a location, a state or a radius"
+    }
   },
   "dataBindings": {
     "geoData": {
       "feeds": [
-        { "id": "location", "description": "ZIP or postal code", "type": "dimension" },
-        { "id": "service", "description": "Service line (optional)", "type": "dimension" },
-        { "id": "measures", "description": "Measures", "type": "mainStructureMember" }
+        {
+          "id": "location",
+          "description": "ZIP code",
+          "type": "dimension"
+        },
+        {
+          "id": "service",
+          "description": "Breakdown, such as service line or region (optional)",
+          "type": "dimension"
+        },
+        {
+          "id": "measures",
+          "description": "Measures",
+          "type": "mainStructureMember"
+        }
       ]
     }
   }
