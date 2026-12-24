@@ -55,6 +55,25 @@
     }));
   }
 
+  // The public ZIP list has some bad spots (a New York ZIP placed in Asia, for example).
+  // Every ZIP must sit inside its own state's box, give or take one degree (the simple outlines skip small islands like Key West). If a flipped
+  // minus sign fixes it, fix it. Otherwise leave it out, so it is listed as not on the map.
+  // Military and Pacific island ZIPs have no outline here, so they are left out too.
+  function checkPlaces(places, states) {
+    if (!states.length) return places;
+    const box = { PR: [17.8, 18.6, -68, -65.1], VI: [17.6, 18.5, -65.2, -64.5] }, good = {};
+    for (const s of states) for (const ring of s.rings) for (const [lon, lat] of ring) {
+      const b = box[s.code] ||= [90, -90, 180, -180];
+      b[0] = Math.min(b[0], lat); b[1] = Math.max(b[1], lat); b[2] = Math.min(b[2], lon); b[3] = Math.max(b[3], lon);
+    }
+    for (const z in places) {
+      const [lat, lon, city, st] = places[z], b = box[st];
+      const fits = x => b && lat > b[0] - 1 && lat < b[1] + 1 && x > b[2] - 1 && x < b[3] + 1;
+      if (fits(lon)) good[z] = places[z]; else if (fits(-lon)) good[z] = [lat, -lon, city, st];
+    }
+    return good;
+  }
+
   // Source A: one small file you host yourself (made by build-data.html). Used in SAC.
   // Source B: public npm packages. Used by the preview, never inside SAC.
   async function loadGeo(url) {
@@ -142,7 +161,7 @@
     <div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button></div>
     <form class="near"><input class="zip" placeholder="ZIP or postal" aria-label="ZIP or postal code" autocomplete="off"><select class="mi" aria-label="Radius"><option value="25">25 mi<option value="50" selected>50 mi<option value="100">100 mi<option value="250">250 mi</select><button>Find nearby</button></form>
   </div>
-  <div class="map"><canvas></canvas><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit all data" title="Fit all data">⤢</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
+  <div class="map"><canvas></canvas><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">&minus;</button><button data-z="0" aria-label="Fit all data" title="Fit all data">&#10530;</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
   <div class="side"></div></div>`;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
@@ -199,7 +218,7 @@
       const msg = this.$('.msg');
       try {
         const g = await loadGeo(this.props.dataUrl);
-        this.geo = { places: g.places, states: g.states };
+        this.geo = { places: checkPlaces(g.places, g.states), states: g.states };
         msg.hidden = true;
       } catch (e) {
         this.geo = { places: this.fallbackPlaces || {}, states: [], failed: true };
@@ -305,7 +324,7 @@
       }
       flat();
       const scr = p => [p[0] * v.k + v.x, p[1] * v.k + v.y], on = (q, r) => q[0] > -r && q[1] > -r && q[0] < this.W + r && q[1] < this.H + r;
-      if (type === 'hex' && this.pts.length) {
+      if (type === 'hex') {
         const r = 11 / 2 ** Math.round(Math.log2(v.k)), w = Math.sqrt(3) * r, cells = new Map();
         for (const p of this.pts) { // nearest hexagon centre
           let y = Math.round(p.xy[1] / (1.5 * r)), bx, by, bd = 1e9;
@@ -323,7 +342,7 @@
       }
       if (states.length && v.k * 60 > 22) {
         c.font = '12px "72","Segoe UI",Arial,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 3; c.strokeStyle = T.halo;
-        for (const s of states) if (s.mid && s.size * v.k > 26) { const q = scr(s.mid); if (on(q, 20)) { c.globalAlpha = .85; c.strokeText(s.code, ...q); c.fillStyle = T.ink; c.fillText(s.code, ...q); c.globalAlpha = 1; } }
+        for (const s of states) if (s.mid && /^[A-Z]{2}$/.test(s.code) && s.size * v.k > 26) { const q = scr(s.mid); if (on(q, 20)) { c.globalAlpha = .85; c.strokeText(s.code, ...q); c.fillStyle = T.ink; c.fillText(s.code, ...q); c.globalAlpha = 1; } }
       }
       let max = 0;
       if (type === 'bubble') {
@@ -422,6 +441,6 @@
       });
     }
   }
-  ZipGeomap.loadGeo = loadGeo; ZipGeomap.cleanCode = cleanCode; ZipGeomap.miles = miles;
+  ZipGeomap.loadGeo = loadGeo; ZipGeomap.checkPlaces = checkPlaces; ZipGeomap.cleanCode = cleanCode; ZipGeomap.miles = miles;
   customElements.define(TAG, ZipGeomap);
 })();
