@@ -1,0 +1,427 @@
+/* ZIP / postal code geomap - prototype custom widget for SAP Analytics Cloud.
+   How it works, top to bottom:
+   1. cleanCode   turns messy ZIPs into ones we can look up
+   2. loadGeo     gets the lookup table (ZIP -> lat/lon) and the state outlines
+   3. project     turns lat/lon into flat x/y
+   4. ZipGeomap   the widget: groups the rows, draws the map, runs the side panel */
+(() => {
+  'use strict';
+  const TAG = 'com-alec-zip-geomap';
+  if (customElements.get(TAG)) return;
+
+  // ---------- 1. ZIP clean-up ----------
+  // "44240-1234" -> "44240", "2108" -> "02108" (lost leading zero), "m5v 3l9" -> "M5V"
+  function cleanCode(raw) {
+    const s = String(raw ?? '').trim().toUpperCase();
+    if (/^[A-Z]\d[A-Z](\s*-?\s*\d[A-Z]\d)?$/.test(s)) return s.slice(0, 3);
+    const m = s.match(/^(\d{3,5})(\.0+)?$/) || s.match(/^(\d{4,5})-\d{4}$/);
+    if (m) return m[1].padStart(5, '0');
+    if (/^\d{8,9}$/.test(s)) return s.padStart(9, '0').slice(0, 5);
+    return null;
+  }
+
+  // ---------- 2. Location data ----------
+  const PROV = { 'Alberta': 'AB', 'British Columbia': 'BC', 'Manitoba': 'MB', 'New Brunswick': 'NB', 'Newfoundland and Labrador': 'NL', 'Newfoundland': 'NL', 'Nova Scotia': 'NS', 'Northwest Territories': 'NT', 'Nunavut': 'NU', 'Ontario': 'ON', 'Prince Edward Island': 'PE', 'Québec': 'QC', 'Quebec': 'QC', 'Saskatchewan': 'SK', 'Yukon': 'YT', 'Yukon Territory': 'YT' };
+  const ALIAS = { PQ: 'QC', NF: 'NL', NFLD: 'NL' };
+  const stateCode = s => PROV[s] || ALIAS[s] || s || '';
+
+  function script(path) {
+    const hosts = ['https://cdn.jsdelivr.net/npm/', 'https://unpkg.com/'];
+    const one = i => new Promise((ok, no) => {
+      const el = document.createElement('script');
+      el.src = hosts[i] + path;
+      el.onload = () => { el.remove(); ok(); };
+      el.onerror = () => { el.remove(); i + 1 < hosts.length ? one(i + 1).then(ok, no) : no(new Error('Could not load ' + path)); };
+      document.head.append(el);
+    });
+    return one(0);
+  }
+
+  // Unpacks TopoJSON (a compact outline format) into plain lists of [lon, lat] rings.
+  function shapes(topo, key) {
+    const t = topo.transform;
+    const arcs = topo.arcs.map(a => {
+      let x = 0, y = 0;
+      return a.map(p => t ? [(x += p[0]) * t.scale[0] + t.translate[0], (y += p[1]) * t.scale[1] + t.translate[1]] : p);
+    });
+    const ring = ids => ids.flatMap((i, n) => {
+      const a = i < 0 ? arcs[~i].slice().reverse() : arcs[i];
+      return n ? a.slice(1) : a;
+    });
+    return topo.objects[key].geometries.filter(g => g.arcs).map(g => ({
+      name: g.properties?.name || g.id,
+      code: stateCode(PROV[g.properties?.name] || String(g.id).split('.').pop()),
+      rings: (g.type === 'Polygon' ? [g.arcs] : g.arcs).flatMap(p => p.map(ring))
+    }));
+  }
+
+  // Source A: one small file you host yourself (made by build-data.html). Used in SAC.
+  // Source B: public npm packages. Used by the preview, never inside SAC.
+  async function loadGeo(url) {
+    if (url) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('geo-data.json returned ' + r.status);
+      return r.json();
+    }
+    if (window.define?.amd || typeof window.exports !== 'undefined')
+      throw new Error('Set the dataUrl property to your hosted geo-data.json');
+    const out = { places: {}, states: [] };
+    for (const c of ['usa', 'can']) {
+      await script(`datamaps@0.5.9/dist/datamaps.${c}.min.js`);
+      out.states.push(...shapes(window.Datamap.prototype[c + 'Topo'], c));
+    }
+    for (const f of ['codes', 'codesCanada']) {
+      window.exports = {};
+      try {
+        await script(`zipcodes@8.0.0/lib/${f}.js`);
+        for (const [z, p] of Object.entries(window.exports.codes))
+          if (p.latitude != null && p.longitude != null) out.places[z] = [+p.latitude, +p.longitude, p.city, stateCode(p.state)];
+      } finally { delete window.exports; }
+    }
+    return out;
+  }
+
+  // ---------- 3. Projection (Albers equal-area, so big states look fairly sized) ----------
+  const R = Math.PI / 180, p1 = 30 * R, p2 = 58 * R, n = (Math.sin(p1) + Math.sin(p2)) / 2;
+  const C = Math.cos(p1) ** 2 + 2 * n * Math.sin(p1), r0 = Math.sqrt(C - 2 * n * Math.sin(45 * R)) / n;
+  const UNIT_PER_MILE = 1000 / 3959;
+  function project(lat, lon) {
+    const th = n * ((((lon + 96 + 540) % 360) - 180) * R), r = Math.sqrt(Math.max(0, C - 2 * n * Math.sin(lat * R))) / n;
+    return [1000 * r * Math.sin(th), -1000 * (r0 - r * Math.cos(th))];
+  }
+  function miles(a, b) {
+    const h = Math.sin((b[0] - a[0]) * R / 2) ** 2 + Math.cos(a[0] * R) * Math.cos(b[0] * R) * Math.sin((b[1] - a[1]) * R / 2) ** 2;
+    return 7918 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function circle([lat, lon], mi) {
+    const d = mi / 3959, pts = [];
+    for (let i = 0; i <= 72; i++) {
+      const b = i * 5 * R, la = Math.asin(Math.sin(lat * R) * Math.cos(d) + Math.cos(lat * R) * Math.sin(d) * Math.cos(b));
+      const lo = lon * R + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(lat * R), Math.cos(d) - Math.sin(lat * R) * Math.sin(la));
+      pts.push(project(la / R, lo / R));
+    }
+    return pts;
+  }
+
+  // ---------- 4. The widget ----------
+  const THEME = {
+    light: { sea: '#ffffff', land: '#eef0ec', line: '#b9c0b6', ink: '#1c241d', halo: '#ffffff', mark: '#2f7d4a', rest: '#a9b2a8', pick: '#c2500f', ramp: ['#d3e9d6', '#a3cfab', '#6bb07b', '#39895a', '#14593a'] },
+    dark: { sea: '#161b17', land: '#262d27', line: '#4b564c', ink: '#edf2ec', halo: '#161b17', mark: '#5fbf80', rest: '#69746a', pick: '#ff9550', ramp: ['#24452f', '#2f6644', '#40895b', '#67b47f', '#a9e0b6'] }
+  };
+  const HTML = `<style>
+  :host{display:block;width:100%;height:100%;container-type:size;font:14px/1.4 "72","Segoe UI",Arial,sans-serif}
+  *{box-sizing:border-box;min-width:0}
+  .w{--bg:#fff;--ink:#1c241d;--dim:#566057;--edge:#d5dad3;--soft:#f3f5f1;--mark:#2f7d4a;--pick:#c2500f;height:100%;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 290px;background:var(--bg);color:var(--ink)}
+  .w.dark{--bg:#161b17;--ink:#edf2ec;--dim:#a7b2a8;--edge:#3a443b;--soft:#222923;--mark:#5fbf80;--pick:#ff9550;color-scheme:dark}
+  .bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--edge)}
+  button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--edge);border-radius:6px;min-height:34px;padding:4px 10px}
+  button{cursor:pointer}button:hover{background:var(--soft)}
+  :focus-visible{outline:2px solid var(--pick);outline-offset:1px}
+  .seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:6px 0 0 6px;margin:0}.seg button:last-child{border-radius:0 6px 6px 0}
+  .seg [aria-pressed=true]{background:var(--ink);color:var(--bg)}
+  .near{display:flex;gap:6px;align-items:center;margin-left:auto}.near input{width:112px}.near select{width:auto}
+  .map{position:relative;overflow:hidden}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+  .zoom{position:absolute;right:10px;bottom:10px;display:grid;gap:4px}.zoom button{width:38px;padding:0;font-size:18px}
+  .leg{position:absolute;left:10px;bottom:10px;background:var(--bg);border:1px solid var(--edge);border-radius:6px;padding:7px 10px;font-size:13px;max-width:calc(100% - 70px);pointer-events:none}
+  .leg b{display:block;font-weight:600}.sw{display:flex;gap:2px;margin-top:4px}.sw span{width:58px;white-space:nowrap;font-size:12px;color:var(--dim)}.sw i{display:block;height:9px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+  .msg{position:absolute;inset:10px 10px auto;padding:8px 12px;background:var(--soft);border:1px solid var(--edge);border-radius:6px}
+  .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:6px;font-size:13px;max-width:230px;z-index:2}.tip b{display:block}
+  .side{border-left:1px solid var(--edge);overflow:auto;padding:12px 14px}
+  .side h3{font-size:14px;margin:16px 0 6px}.scope{display:flex;justify-content:space-between;gap:8px;align-items:start}.scope strong{font-size:15px}
+  .big{font-size:30px;line-height:1.1;font-weight:650;margin:4px 0 0}.dim{color:var(--dim);font-size:13px}
+  .row{display:block;width:100%;text-align:left;border:0;padding:5px 6px;min-height:0;border-radius:5px}.row span{display:flex;justify-content:space-between;gap:10px}
+  .row i{display:block;height:6px;background:var(--mark);border-radius:0 3px 3px 0;margin-top:3px;min-width:2px}
+  .row[aria-pressed=true]{background:var(--soft)}.row[aria-pressed=true] i,.hot .row[data-p] i{background:var(--pick)}
+  details{margin-top:16px;border-top:1px solid var(--edge);padding-top:10px}summary{cursor:pointer}
+  [hidden]{display:none!important}
+  @container (max-width:700px){.w{grid-template:auto minmax(0,1.35fr) minmax(0,1fr)/minmax(0,1fr)}.side{border-left:0;border-top:1px solid var(--edge)}.near{margin-left:0}}
+  </style>
+  <div class="w"><div class="bar">
+    <select class="metric" aria-label="Measure"></select>
+    <div class="seg" role="group" aria-label="Map type"><button data-v="bubble">Bubbles</button><button data-v="hex">Density</button><button data-v="state">States</button></div>
+    <form class="near"><input class="zip" placeholder="ZIP or postal" aria-label="ZIP or postal code" autocomplete="off"><select class="mi" aria-label="Radius"><option value="25">25 mi<option value="50" selected>50 mi<option value="100">100 mi<option value="250">250 mi</select><button>Find nearby</button></form>
+  </div>
+  <div class="map"><canvas></canvas><div class="leg"></div><div class="zoom"><button data-z="2" aria-label="Zoom in">+</button><button data-z=".5" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit all data" title="Fit all data">⤢</button></div><div class="msg" role="status">Loading ZIP code locations…</div><div class="tip" hidden></div></div>
+  <div class="side"></div></div>`;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+  class ZipGeomap extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: 'open' }).innerHTML = HTML;
+      this.$ = s => this.shadowRoot.querySelector(s);
+      this.cv = this.$('canvas'); this.ctx = this.cv.getContext('2d');
+      Object.assign(this, { props: { mapType: 'bubble', theme: 'light', dataUrl: '' }, view: { k: 1, x: 0, y: 0 }, metric: 0, service: null, scope: null, rows: [], measures: [], geo: null, pts: [], bad: [], marks: [] });
+      this.wire();
+    }
+    // --- SAC lifecycle: these names are fixed by SAP ---
+    connectedCallback() {
+      this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(this.$('.map'));
+      setTimeout(() => this.start(), 0); // lets SAC hand over dataUrl first
+    }
+    disconnectedCallback() { this.ro?.disconnect(); }
+    onCustomWidgetBeforeUpdate(changed) { Object.assign(this.props, changed); }
+    onCustomWidgetAfterUpdate(changed) {
+      changed ||= {};
+      if ('geoData' in changed) this.readBinding(changed.geoData);
+      if (changed.dataUrl && this.geo?.failed) { this.started = false; this.start(); }
+      this.refresh();
+    }
+    onCustomWidgetResize() { this.resize(); }
+    onCustomWidgetDestroy() { this.ro?.disconnect(); }
+    set geoData(b) { this.readBinding(b); }
+    get geoData() { return this.binding; }
+    set theme(v) { this.props.theme = v; this.refresh(); }
+    set mapType(v) { this.props.mapType = v; this.refresh(); }
+    set dataUrl(v) { this.props.dataUrl = v; }
+
+    // Turns SAC's data shape into plain rows. Feed ids come from geo-map.json.
+    readBinding(b) {
+      this.binding = b;
+      if (!b || b.state !== 'success' || !b.data) return;
+      const keys = b.metadata?.feeds?.measures?.values || [];
+      const rows = b.data.filter(r => r.location_0).map(r => ({
+        zip: r.location_0.id && cleanCode(r.location_0.id) ? r.location_0.id : r.location_0.label,
+        service: r.service_0?.label || 'All', values: keys.map(k => Number(r[k]?.raw) || 0)
+      }));
+      this.setRows(rows, keys.map(k => ({ label: b.metadata.mainStructureMembers?.[k]?.label || k })));
+    }
+    setRows(rows, measures) {
+      this.rows = rows; this.measures = measures; this.metric = Math.min(this.metric, Math.max(0, measures.length - 1));
+      this.service = this.scope = null;
+      this.$('.metric').innerHTML = measures.map((m, i) => `<option value="${i}">${esc(m.label)}`).join('');
+      this.$('.metric').value = this.metric;
+      this.match(); this.fit();
+    }
+    async start() {
+      if (this.started) return; this.started = true;
+      const msg = this.$('.msg');
+      try {
+        const g = await loadGeo(this.props.dataUrl);
+        this.geo = { places: g.places, states: g.states };
+        msg.hidden = true;
+      } catch (e) {
+        this.geo = { places: this.fallbackPlaces || {}, states: [], failed: true };
+        msg.hidden = false; msg.textContent = 'The ZIP lookup did not load, so outlines and some ZIPs are missing. ' + e.message;
+      }
+      for (const s of this.geo.states) {
+        s.path = new Path2D(); let best = 0;
+        for (const ring of s.rings) {
+          const q = ring.map(p => project(p[1], p[0])); let a = 0, cx = 0, cy = 0;
+          q.forEach((p, i) => { i ? s.path.lineTo(...p) : s.path.moveTo(...p); const o = q[(i + 1) % q.length], c = p[0] * o[1] - o[0] * p[1]; a += c; cx += (p[0] + o[0]) * c; cy += (p[1] + o[1]) * c; });
+          s.path.closePath();
+          if (Math.abs(a) > best) { best = Math.abs(a); s.mid = [cx / a / 3, cy / a / 3]; s.size = Math.sqrt(best / 2); }
+        }
+      }
+      this.dispatchEvent(new CustomEvent('geoready'));
+      this.match(); this.fit();
+    }
+
+    // Joins rows to locations. Anything that can't be placed is kept in `bad` and reported.
+    match() {
+      if (!this.geo) return;
+      const by = new Map(), bad = new Map(); this.services = [...new Set(this.rows.map(r => r.service))];
+      for (const r of this.rows) {
+        const code = cleanCode(r.zip), pl = code && this.geo.places[code];
+        const [map, key] = pl ? [by, code] : [bad, String(r.zip ?? '').trim() || '(blank)'];
+        let p = map.get(key);
+        if (!p) { p = { code: key, tot: this.measures.map(() => 0), svc: {} }; if (pl) { p.ll = pl; p.xy = project(pl[0], pl[1]); p.city = pl[2]; p.st = pl[3]; } map.set(key, p); }
+        const s = p.svc[r.service] ||= this.measures.map(() => 0);
+        r.values.forEach((v, i) => { p.tot[i] += v; s[i] += v; });
+      }
+      this.pts = [...by.values()]; this.bad = [...bad.values()];
+      // Zoomed out, US ZIPs are grouped by their first 3 digits (Canada: first 2 characters) so bubbles don't pile up.
+      const areas = new Map();
+      for (const p of this.pts) {
+        const us = p.code.length === 5, key = p.code.slice(0, us ? 3 : 2); let a = areas.get(key);
+        if (!a) areas.set(key, a = { code: key, area: us ? 'xx' : 'x', kids: [], tot: p.tot.map(() => 0), svc: {} });
+        a.kids.push(p); this.add(a, p);
+      }
+      for (const a of areas.values()) {
+        const top = a.kids.reduce((x, y) => y.tot[0] > x.tot[0] ? y : x);
+        a.city = top.city; a.st = top.st; a.xy = [0, 1].map(i => a.kids.reduce((s, p) => s + p.xy[i], 0) / a.kids.length);
+      }
+      this.areas = [...areas.values()]; this.refresh();
+    }
+    add(t, p) {
+      p.tot.forEach((v, i) => t.tot[i] += v);
+      for (const s in p.svc) { const d = t.svc[s] ||= p.tot.map(() => 0); p.svc[s].forEach((v, i) => d[i] += v); }
+      return t;
+    }
+    sum(list) { return list.reduce((t, p) => this.add(t, p), { tot: this.measures.map(() => 0), svc: {} }); }
+    val(p) { return this.service ? p.svc[this.service]?.[this.metric] || 0 : p.tot[this.metric] || 0; }
+    fmt(v) {
+      const m = this.measures[this.metric] || {};
+      return (v < 0 ? '−' : '') + (m.prefix || '') + new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: Math.abs(v) < 1000 ? 0 : 1 }).format(Math.abs(v));
+    }
+    name(p) { return p.states ? p.name : p.area ? `${p.city}, ${p.st} area (${p.code}${p.area})` : `${p.city ? p.city + ', ' : ''}${p.st} ${p.code}`; }
+
+    // --- view ---
+    resize() {
+      const b = this.$('.map').getBoundingClientRect(); if (!b.width || !b.height) return;
+      const first = !this.W, d = this.dpr = Math.min(2, devicePixelRatio || 1); this.W = b.width; this.H = b.height;
+      this.cv.width = b.width * d; this.cv.height = b.height * d;
+      if (first || !this.moved) this.fit(); else this.draw();
+    }
+    fit(list) {
+      const p = list || this.pts; if (!this.W || !p.length) return this.draw();
+      if (!list) this.moved = false;
+      const xs = p.map(q => q.xy[0]).sort((a, b) => a - b), ys = p.map(q => q.xy[1]).sort((a, b) => a - b), pad = 46;
+      const x0 = xs[0], x1 = xs.at(-1), y0 = ys[0], y1 = ys.at(-1);
+      const k = Math.min((this.W - 2 * pad) / Math.max(x1 - x0, 12), (this.H - 2 * pad) / Math.max(y1 - y0, 12), 24);
+      this.view = { k, x: this.W / 2 - k * (x0 + x1) / 2, y: this.H / 2 - k * (y0 + y1) / 2 }; this.draw();
+    }
+    zoom(f, cx = this.W / 2, cy = this.H / 2) {
+      const v = this.view, k = Math.max(.12, Math.min(60, v.k * f)); f = k / v.k;
+      this.view = { k, x: cx - (cx - v.x) * f, y: cy - (cy - v.y) * f }; this.moved = true; this.draw();
+    }
+    draw() { this.raf ||= requestAnimationFrame(() => { this.raf = 0; this.paint(); }); }
+    refresh() {
+      const w = this.$('.w'); w.classList.toggle('dark', this.props.theme === 'dark');
+      this.shadowRoot.querySelectorAll('[data-v]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === this.props.mapType));
+      this.$('.tip').hidden = true; this.panel(); this.draw();
+    }
+    bins(vals) { // five equal-count groups, so one giant market can't wash out the rest
+      const s = vals.filter(v => v > 0).sort((a, b) => a - b);
+      const cuts = [...new Set([.2, .4, .6, .8].map(q => s[Math.floor(q * s.length)]))];
+      return { cuts, max: s.at(-1) || 0, of: v => { const i = cuts.filter(c => v >= c).length; return Math.round(i * 4 / Math.max(1, cuts.length)); } };
+    }
+    paint() {
+      if (!this.W) return;
+      const { ctx: c, view: v, dpr: d } = this, T = THEME[this.props.theme] || THEME.light, type = this.props.mapType, marks = this.marks = [];
+      const world = () => c.setTransform(d * v.k, 0, 0, d * v.k, d * v.x, d * v.y), flat = () => c.setTransform(d, 0, 0, d, 0, 0);
+      flat(); c.fillStyle = T.sea; c.fillRect(0, 0, this.W, this.H);
+      const states = this.geo?.states || []; let bins = null;
+      if (type === 'state') {
+        const by = {}; for (const p of this.pts) (by[p.st] ||= []).push(p);
+        for (const s of states) s.agg = by[s.code] && Object.assign(this.sum(by[s.code]), { states: true, name: s.name, st: s.code, kids: by[s.code] });
+        bins = this.bins(states.map(s => s.agg ? this.val(s.agg) : 0));
+      }
+      world(); c.lineWidth = .8 / v.k; c.strokeStyle = type === 'state' ? T.sea : T.line; c.lineJoin = 'round';
+      for (const s of states) {
+        const x = s.agg ? this.val(s.agg) : 0;
+        c.fillStyle = bins && x > 0 ? T.ramp[bins.of(x)] : T.land; c.fill(s.path); c.stroke(s.path);
+      }
+      flat();
+      const scr = p => [p[0] * v.k + v.x, p[1] * v.k + v.y], on = (q, r) => q[0] > -r && q[1] > -r && q[0] < this.W + r && q[1] < this.H + r;
+      if (type === 'hex' && this.pts.length) {
+        const r = 11 / 2 ** Math.round(Math.log2(v.k)), w = Math.sqrt(3) * r, cells = new Map();
+        for (const p of this.pts) { // nearest hexagon centre
+          let y = Math.round(p.xy[1] / (1.5 * r)), bx, by, bd = 1e9;
+          for (const j of [y - 1, y, y + 1]) { const o = j & 1 ? .5 : 0, i = Math.round(p.xy[0] / w - o), dd = (p.xy[0] - (i + o) * w) ** 2 + (p.xy[1] - j * 1.5 * r) ** 2; if (dd < bd) { bd = dd; bx = i + o; by = j; } }
+          const key = bx + ',' + by; let h = cells.get(key);
+          if (!h) cells.set(key, h = { xy: [bx * w, by * 1.5 * r], kids: [] }); h.kids.push(p);
+        }
+        const list = [...cells.values()].map(h => { const top = h.kids.reduce((a, b) => this.val(b) > this.val(a) ? b : a); return Object.assign(this.sum(h.kids), h, { states: true, name: `Around ${top.city || top.code}, ${top.st}` }); });
+        bins = this.bins(list.map(h => this.val(h)));
+        for (const h of list) {
+          const q = scr(h.xy), pr = r * v.k, x = this.val(h); if (x <= 0 || !on(q, pr)) continue;
+          c.beginPath(); for (let i = 0; i < 6; i++) { const a = (i + .5) * Math.PI / 3; c.lineTo(q[0] + (pr - 1) * Math.cos(a), q[1] + (pr - 1) * Math.sin(a)); }
+          c.fillStyle = T.ramp[bins.of(x)]; c.fill(); marks.push({ p: h, q, r: pr });
+        }
+      }
+      if (states.length && v.k * 60 > 22) {
+        c.font = '12px "72","Segoe UI",Arial,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 3; c.strokeStyle = T.halo;
+        for (const s of states) if (s.mid && s.size * v.k > 26) { const q = scr(s.mid); if (on(q, 20)) { c.globalAlpha = .85; c.strokeText(s.code, ...q); c.fillStyle = T.ink; c.fillText(s.code, ...q); c.globalAlpha = 1; } }
+      }
+      let max = 0;
+      if (type === 'bubble') {
+        const fine = this.fine = v.k * UNIT_PER_MILE > .9, list = (fine ? this.pts : this.areas || []).filter(p => p.tot[this.metric] > 0).sort((a, b) => b.tot[this.metric] - a.tot[this.metric]);
+        max = list[0]?.tot[this.metric] || 0; const big = Math.max(14, Math.min(28, Math.min(this.W, this.H) / 17)), rad = x => Math.max(2.5, big * Math.sqrt(x / max));
+        this.big = big;
+        for (const p of list) {
+          const q = scr(p.xy), r = rad(p.tot[this.metric]); if (!on(q, r)) continue;
+          c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = this.service ? T.rest : T.mark; c.globalAlpha = this.service ? .45 : .68; c.fill(); c.globalAlpha = 1; c.lineWidth = 1.2; c.strokeStyle = T.halo; c.stroke();
+          const x = this.service ? this.val(p) : 0; if (x > 0) { c.beginPath(); c.arc(...q, Math.min(r, rad(x)), 0, 7); c.fillStyle = T.pick; c.globalAlpha = .9; c.fill(); c.globalAlpha = 1; }
+          marks.push({ p, q, r });
+        }
+      }
+      if (this.scope?.ring) {
+        c.beginPath(); this.scope.ring.forEach(p => c.lineTo(...scr(p))); c.setLineDash([6, 4]); c.lineWidth = 2; c.strokeStyle = T.ink; c.stroke(); c.setLineDash([]);
+        const q = scr(this.scope.at); c.beginPath(); c.arc(...q, 4, 0, 7); c.fillStyle = T.ink; c.fill();
+      } else if (this.scope?.st) { const s = states.find(s => s.code === this.scope.st); if (s) { world(); c.lineWidth = 2.5 / v.k; c.strokeStyle = T.ink; c.stroke(s.path); flat(); } }
+      this.legend(T, type, bins, max);
+    }
+    legend(T, type, bins, max) {
+      const m = esc(this.measures[this.metric]?.label || ''), leg = this.$('.leg'); leg.hidden = !this.pts.length;
+      const h = type === 'bubble'
+        ? `<b>${m} by ${this.fine ? 'ZIP code' : 'ZIP area (first 3 digits)'}</b>` + (this.service ? `<span class="dot" style="background:${T.pick}"></span>${esc(this.service)} <span class="dot" style="background:${T.rest};margin-left:8px"></span>All services` : `<span class="dim">Largest bubble: ${this.fmt(max)}</span>`)
+        : `<b>${m}${this.service ? ', ' + esc(this.service) : ''}</b><div class="sw">${T.ramp.map((x, i) => { const lo = [0, ...bins.cuts]; const j = lo.findIndex((_, z) => Math.round(z * 4 / Math.max(1, bins.cuts.length)) === i); return j < 0 ? '' : `<span><i style="background:${x}"></i>${j ? this.fmt(lo[j]) + '+' : 'Low'}</span>`; }).join('')}</div>`;
+      if (h !== this.legHtml) leg.innerHTML = this.legHtml = h;
+    }
+
+    // --- side panel ---
+    panel() {
+      const box = this.$('.side'); box.classList.toggle('hot', !!this.service); if (!this.geo || !this.measures.length) { box.innerHTML = '<p class="dim">Add a ZIP code dimension and a measure to see the map.</p>'; return; }
+      const list = this.scope ? this.scope.kids : this.pts, t = this.sum(list), all = this.sum(this.pts), m = this.metric;
+      const svc = Object.entries(t.svc).map(([s, x]) => [s, x[m]]).sort((a, b) => b[1] - a[1]), top = [...list].sort((a, b) => this.val(b) - this.val(a)).slice(0, 8);
+      this.top = top; this.svcList = svc; const smax = Math.max(...svc.map(s => s[1]), 1), tmax = Math.max(top[0] ? this.val(top[0]) : 1, 1);
+      const bad = this.bad.reduce((s, p) => s + p.tot[m], 0);
+      box.innerHTML = `<div class="scope"><strong>${esc(this.scope?.name || 'All locations')}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>
+        <p class="big">${this.fmt(this.val(t))}</p><p class="dim" style="margin:2px 0 0">${esc(this.measures[m].label)}${this.service ? ', ' + esc(this.service) : ''} across ${list.length.toLocaleString('en-US')} ZIP or postal areas${this.scope && this.val(all) ? `, ${(100 * this.val(t) / this.val(all)).toFixed(1)}% of total` : ''}</p>
+        ${svc.length > 1 ? `<h3>Service mix <span class="dim">(select to highlight)</span></h3>${svc.map(([s, x], i) => `<button class="row" data-s="${i}" aria-pressed="${s === this.service}"><span>${esc(s)}<b>${this.fmt(x)}</b></span><i style="width:${Math.max(0, 100 * x / smax)}%"></i></button>`).join('')}` : ''}
+        <h3>Top locations</h3>${top.filter(p => this.val(p) > 0).map((p, i) => `<button class="row" data-p="${i}"><span>${esc(this.name(p))}<b>${this.fmt(this.val(p))}</b></span><i style="width:${100 * this.val(p) / tmax}%"></i></button>`).join('') || '<p class="dim">Nothing here for this selection.</p>'}
+        ${this.bad.length ? `<details${this.openBad ? ' open' : ''}><summary>${this.bad.length} code${this.bad.length > 1 ? 's' : ''} not on the map (${this.fmt(bad)})</summary><p class="dim">These did not match a known ZIP or postal code: ${this.bad.slice(0, 30).map(p => esc(p.code)).join(', ')}${this.bad.length > 30 ? '…' : ''}. The totals above leave them out.</p></details>` : ''}`;
+    }
+    select(scope) {
+      this.scope = scope; const codes = (scope?.kids || []).map(p => p.code).join(',');
+      this.selectedCodes = codes; this.refresh();
+      // Tells SAC the property changed, then fires the event a story script can react to.
+      this.dispatchEvent(new CustomEvent('propertiesChanged', { detail: { properties: { selectedCodes: codes } } }));
+      this.dispatchEvent(new CustomEvent('onSelect'));
+    }
+    near(code, mi) {
+      const z = cleanCode(code), at = z && this.geo?.places[z], m = this.$('.msg');
+      if (!at) { m.hidden = false; m.textContent = `“${code}” isn't a ZIP or postal code I can find.`; return; }
+      m.hidden = true;
+      const kids = this.pts.filter(p => miles(at, p.ll) <= mi), ring = circle(at, mi);
+      this.select({ name: `Within ${mi} miles of ${at[2] || z}, ${at[3]} (${z})`, kids, ring, at: project(at[0], at[1]) });
+      this.moved = true; this.fit(ring.map(xy => ({ xy })));
+    }
+
+    // --- mouse, touch and buttons ---
+    hit(x, y) {
+      let best = null;
+      for (const m of this.marks) { const d = Math.hypot(m.q[0] - x, m.q[1] - y); if (d <= Math.max(m.r, 6) && (!best || m.r < best.r)) best = m; }
+      if (best) return best.p;
+      if (this.props.mapType === 'state') { const wx = (x - this.view.x) / this.view.k, wy = (y - this.view.y) / this.view.k; this.ctx.setTransform(1, 0, 0, 1, 0, 0); return this.geo?.states.find(s => s.agg && this.ctx.isPointInPath(s.path, wx, wy))?.agg; }
+    }
+    wire() {
+      const cv = this.cv, tip = this.$('.tip'), fingers = new Map(); let gone = 0;
+      const pos = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+      cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); if (!fingers.size) gone = 0; fingers.set(e.pointerId, pos(e)); });
+      cv.addEventListener('pointermove', e => {
+        const q = pos(e), was = fingers.get(e.pointerId);
+        if (was) {
+          tip.hidden = true;
+          if (fingers.size === 2) { const o = [...fingers].find(f => f[0] !== e.pointerId)[1], a = Math.hypot(was[0] - o[0], was[1] - o[1]), b = Math.hypot(q[0] - o[0], q[1] - o[1]); if (a) this.zoom(b / a, (q[0] + o[0]) / 2, (q[1] + o[1]) / 2); gone = 99; }
+          else { gone += Math.hypot(q[0] - was[0], q[1] - was[1]); if (gone > 4) { this.view.x += q[0] - was[0]; this.view.y += q[1] - was[1]; this.moved = true; this.draw(); } }
+          fingers.set(e.pointerId, q); return;
+        }
+        const p = this.hit(...q); cv.style.cursor = p ? 'pointer' : 'grab'; if (!p) { tip.hidden = true; return; }
+        const s = Object.entries(p.svc).sort((a, b) => b[1][this.metric] - a[1][this.metric])[0];
+        tip.innerHTML = `<b>${esc(this.name(p))}</b>${this.measures.map((m, i) => { const keep = this.metric; this.metric = i; const h = `${esc(m.label)}: ${this.fmt(this.val(p))}<br>`; this.metric = keep; return h; }).join('')}${s && this.services.length > 1 ? 'Biggest service: ' + esc(s[0]) : ''}`;
+        tip.hidden = false; tip.style.left = Math.max(4, Math.min(q[0] + 14, this.W - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(4, q[1] + 14 + tip.offsetHeight > this.H ? q[1] - tip.offsetHeight - 10 : q[1] + 14) + 'px';
+      });
+      const up = e => { const had = fingers.delete(e.pointerId); if (e.type === 'pointerup' && had && gone <= 4) { const p = this.hit(...pos(e)); p ? this.select({ name: this.name(p), kids: p.kids || [p], st: p.states && p.st }) : this.scope && this.select(null); } };
+      cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('pointerleave', () => tip.hidden = true);
+      cv.addEventListener('wheel', e => { e.preventDefault(); this.zoom(2 ** (-e.deltaY * (e.deltaMode ? .05 : .002)), ...pos(e)); }, { passive: false });
+      cv.addEventListener('dblclick', e => this.zoom(2, ...pos(e)));
+      this.$('.zoom').addEventListener('click', e => { const z = e.target.dataset.z; if (z) +z ? this.zoom(+z) : this.fit(); });
+      this.$('.seg').addEventListener('click', e => { if (e.target.dataset.v) { this.props.mapType = e.target.dataset.v; tip.hidden = true; this.refresh(); } });
+      this.$('.metric').addEventListener('change', e => { this.metric = +e.target.value; this.refresh(); });
+      this.$('.near').addEventListener('submit', e => { e.preventDefault(); this.near(this.$('.zip').value, +this.$('.mi').value); });
+      this.$('.mi').addEventListener('change', () => { if (this.$('.zip').value && this.scope?.ring) this.near(this.$('.zip').value, +this.$('.mi').value); });
+      this.$('.side').addEventListener('toggle', e => { this.openBad = e.target.open; }, true);
+      this.$('.side').addEventListener('click', e => {
+        const b = e.target.closest('button'); if (!b) return;
+        if ('clear' in b.dataset) return this.select(null);
+        if (b.dataset.s) { const s = this.svcList[b.dataset.s][0]; this.service = this.service === s ? null : s; this.refresh(); this.$(`[data-s="${this.svcList.findIndex(x => x[0] === s)}"]`)?.focus(); }
+        if (b.dataset.p) { const p = this.top[b.dataset.p]; this.moved = true; this.view = { k: 9, x: this.W / 2 - 9 * p.xy[0], y: this.H / 2 - 9 * p.xy[1] }; this.draw(); }
+      });
+    }
+  }
+  ZipGeomap.loadGeo = loadGeo; ZipGeomap.cleanCode = cleanCode; ZipGeomap.miles = miles;
+  customElements.define(TAG, ZipGeomap);
+})();

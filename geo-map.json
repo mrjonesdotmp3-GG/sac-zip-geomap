@@ -1,0 +1,52 @@
+{
+  "name": "ZIP Code Geomap",
+  "description": "Maps measures by US ZIP code. No latitude or longitude needed in the model.",
+  "newInstancePrefix": "ZipGeomap",
+  "vendor": "Alec",
+  "eula": "",
+  "license": "",
+  "id": "com.alec.zipgeomap",
+  "version": "0.1.0",
+  "icon": "",
+  "supportsMobile": true,
+  "webcomponents": [
+    {
+      "kind": "main",
+      "tag": "com-alec-zip-geomap",
+      "url": "https://mrjonesdotmp3-gg.github.io/sac-zip-geomap/geo-map.js",
+      "integrity": "",
+      "ignoreIntegrity": true
+    }
+  ],
+  "properties": {
+    "width": { "type": "integer", "default": 1000 },
+    "height": { "type": "integer", "default": 600 },
+    "dataUrl": {
+      "type": "string",
+      "description": "Address of geo-data.json, the ZIP lookup and outlines",
+      "default": "https://mrjonesdotmp3-gg.github.io/sac-zip-geomap/geo-data.json"
+    },
+    "mapType": { "type": "string", "description": "bubble, hex or state", "default": "bubble" },
+    "theme": { "type": "string", "description": "light or dark", "default": "light" },
+    "selectedCodes": { "type": "string", "description": "Codes in the current selection, comma separated", "default": "" }
+  },
+  "methods": {
+    "getSelectedCodes": {
+      "returnType": "string",
+      "description": "Returns the selected ZIP and postal codes, comma separated",
+      "body": "return this.selectedCodes;"
+    }
+  },
+  "events": {
+    "onSelect": { "description": "Fires when someone selects a location, a state or a radius" }
+  },
+  "dataBindings": {
+    "geoData": {
+      "feeds": [
+        { "id": "location", "description": "ZIP or postal code", "type": "dimension" },
+        { "id": "service", "description": "Service line (optional)", "type": "dimension" },
+        { "id": "measures", "description": "Measures", "type": "mainStructureMember" }
+      ]
+    }
+  }
+}
