@@ -337,6 +337,9 @@
     fmtRate(v) { return (this.measures[this.metric]?.prefix || '') + v.toLocaleString('en-US', { maximumFractionDigits: v < .1 ? 3 : v < 100 ? 2 : 0 }); }
     get type() { return this.props.mapType === 'gap' && !this.census ? 'bubble' : this.props.mapType; }
 
+    // A clicked ZIP, bubble or hexagon. Untapped then looks around that spot, using the distance in
+    // the panel. A radius search or a state already has its own edge, so those keep it.
+    get spot() { const s = this.scope; return s && !s.ring && !s.st ? s : null; }
     // Untapped ZIPs: enough homes and income, close to a ZIP you already serve, little or nothing sold.
     findGaps() {
       const g = this.gap, s = this.scope, key = JSON.stringify([g, this.metric, this.service, s?.name]);
@@ -345,7 +348,8 @@
       // "Typical" is the middle value per home across ZIPs where you do sell, so one huge account can't skew it.
       const rates = served.map(p => this.rate(p)).filter(x => x > 0).sort((a, b) => a - b), typical = rates[rates.length >> 1] || 0;
       const grid = new Map(), cell = (a, b) => Math.floor(a * 2) + ',' + Math.floor(b * 2); // half-degree boxes keep the distance check fast
-      for (const p of served) { const k = cell(p.ll[0], p.ll[1]); grid.has(k) ? grid.get(k).push(p.ll) : grid.set(k, [p.ll]); }
+      // Measure from the picked spot if there is one, otherwise from every ZIP with customers.
+      for (const p of this.spot ? this.spot.kids : served) { const k = cell(p.ll[0], p.ll[1]); grid.has(k) ? grid.get(k).push(p.ll) : grid.set(k, [p.ll]); }
       const close = ll => {
         const a = g.near / 69, b = g.near / (69 * Math.cos(ll[0] * R));
         for (let i = Math.floor((ll[0] - a) * 2); i <= Math.floor((ll[0] + a) * 2); i++) for (let j = Math.floor((ll[1] - b) * 2); j <= Math.floor((ll[1] + b) * 2); j++)
@@ -477,6 +481,11 @@
         for (const z of list) { const q = scr(z.xy), r = Math.max(2, big * Math.sqrt(z.homes / top)); if (!on(q, r)) continue; c.beginPath(); c.arc(...q, r, 0, 7); c.fillStyle = T.pick; c.globalAlpha = .72; c.fill(); c.globalAlpha = 1; c.stroke(); marks.push({ p: z, q, r }); }
         c.globalAlpha = 1;
       }
+      if (type === 'gap' && this.spot?.kids.length === 1) {
+        const p = this.spot.kids[0]; c.beginPath(); circle(p.ll, this.gap.near).forEach(xy => c.lineTo(...scr(xy)));
+        c.setLineDash([6, 4]); c.lineWidth = 2; c.strokeStyle = T.ink; c.stroke(); c.setLineDash([]);
+        c.beginPath(); c.arc(...scr(p.xy), 4, 0, 7); c.fillStyle = T.ink; c.fill();
+      }
       if (this.scope?.ring) {
         c.beginPath(); this.scope.ring.forEach(p => c.lineTo(...scr(p))); c.setLineDash([6, 4]); c.lineWidth = 2; c.strokeStyle = T.ink; c.stroke(); c.setLineDash([]);
         const q = scr(this.scope.at); c.beginPath(); c.arc(...q, 4, 0, 7); c.fillStyle = T.ink; c.fill();
@@ -522,13 +531,13 @@
     gapPanel() {
       const g = this.gap, { list, typical } = this.findGaps(), pick = (k, label, opts) => `<label>${label}<select data-g="${k}">${opts.map(([v, t]) => `<option value="${esc(v)}"${String(k === 'service' ? this.service ?? '' : g[k]) === String(v) ? ' selected' : ''}>${esc(t)}`).join('')}</select></label>`;
       const top = this.top = list.slice(0, 15), m = this.measures[this.metric].label, max = top[0]?.pot || 1, homes = list.reduce((n, z) => n + z.homes, 0);
-      return `<div class="scope"><strong>Untapped ZIPs${this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>${this.filtering ? `<p class="note">${esc(this.filtering)}</p>` : ''}
+      return `<div class="scope"><strong>Untapped ZIPs${this.spot ? ' near ' + esc(this.spot.name) : this.scope ? ': ' + esc(this.scope.name) : ''}</strong>${this.scope ? '<button data-clear>Clear</button>' : ''}</div>${this.filtering ? `<p class="note">${esc(this.filtering)}</p>` : ''}
         <p class="big">${list.length.toLocaleString('en-US')}</p><p class="dim" style="margin:2px 0 0">with ${homes.toLocaleString('en-US')} owner-occupied homes</p>
         <div class="set">${pick('income', 'Median income', [[0, 'Any'], [50000, '$50K+'], [75000, '$75K+'], [100000, '$100K+'], [125000, '$125K+'], [150000, '$150K+']])}${pick('homes', 'Owner homes', [[200, '200+'], [500, '500+'], [1000, '1,000+'], [2500, '2,500+'], [5000, '5,000+']])}
-        ${pick('near', 'Customers within', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Current sales', [['none', 'None'], ['few', 'None or low']])}
+        ${pick('near', this.spot ? 'Within' : 'Customers within', [[10, '10 miles'], [25, '25 miles'], [50, '50 miles'], [100, '100 miles']])}${pick('show', 'Current sales', [['none', 'None'], ['few', 'None or low']])}
         ${this.services.length > 1 ? `<span style="grid-column:1/-1">${pick('service', esc(this.field), [['', 'All'], ...this.services.map(x => [x, x])])}</span>` : ''}</div>
         <h3>Biggest opportunities</h3><p class="dim" style="margin:0 0 6px">Potential ${esc(m.toLowerCase())} if you reached your typical ${this.fmtRate(typical)} per home. A rough guide for ranking, not a forecast.</p>
-        ${top.map((z, i) => `<button class="row" data-p="${i}"><span>${esc(`${z.city}, ${z.st} ${z.code}`)}<b>${this.fmt(z.pot)}</b></span><i style="width:${Math.max(0, 100 * z.pot / max)}%"></i><span class="dim">${z.homes.toLocaleString('en-US')} homes, ${z.income ? '$' + Math.round(z.income / 1000) + 'K income' : 'income not published'}</span></button>`).join('') || '<p class="dim">No ZIPs match. Try a lower income or a wider distance.</p>'}
+        ${top.map((z, i) => `<button class="row" data-p="${i}"><span>${esc(`${z.city}, ${z.st} ${z.code}`)}<b>${this.fmt(z.pot)}</b></span><i style="width:${Math.max(0, 100 * z.pot / max)}%"></i><span class="dim">${z.homes.toLocaleString('en-US')} homes, ${z.income ? '$' + Math.round(z.income / 1000) + 'K income' : 'income not published'}</span></button>`).join('') || '<p class="dim">No ZIPs match. Try a wider distance or a lower income, or set Current sales to None or low.</p>'}
         ${list.length ? `<button class="copy" data-copy>Copy all ${list.length.toLocaleString('en-US')} for Excel</button>` : ''}
         <p class="dim">Homes and income: ${esc(this.geo.census || 'US Census Bureau')}. ZIPs that only serve PO boxes have no census data.</p>`;
     }
@@ -561,6 +570,11 @@
         this.filtering = 'Filtering the story';
         Promise.resolve(la.setFilters(pick.length === 1 ? pick[0] : pick)).catch(fail);
       } catch (e) { this.filtering = 'The story filter did not work: ' + e.message; }
+    }
+    fitSpot() {
+      if (this.type !== 'gap' || !this.spot) return;
+      this.back ||= { ...this.view }; this.moved = true;
+      this.fit(this.spot.kids.flatMap(p => circle(p.ll, this.gap.near)).map(xy => ({ xy })));
     }
     clear() {
       const back = this.back; this.back = null; if (back) { this.view = back; }
@@ -621,13 +635,13 @@
       this.$('.tabs').addEventListener('click', e => {
         const m = e.target.dataset.m; if (!m) return;
         this.props.mapType = m === 'gap' ? 'gap' : this.lastType || 'bubble';
-        if (this.type === 'gap' && this.scope && !this.scope.ring && !this.scope.st) this.select(null); else this.refresh();
+        this.refresh(); this.fitSpot();
       });
       this.$('.per').addEventListener('click', e => { if (e.target.dataset.h) { this.perHome = e.target.dataset.h === '1'; this.refresh(); } });
       this.$('.side').addEventListener('change', e => {
         const k = e.target.dataset.g; if (!k) return;
         if (k === 'service') this.service = e.target.value || null; else this.gap[k] = k === 'show' ? e.target.value : +e.target.value;
-        this.refresh(); this.$(`[data-g="${k}"]`)?.focus();
+        this.refresh(); if (k === 'near') this.fitSpot(); this.$(`[data-g="${k}"]`)?.focus();
       });
       this.$('.metric').addEventListener('change', e => { this.metric = +e.target.value; this.refresh(); });
       this.$('.near').addEventListener('submit', e => { e.preventDefault(); this.near(this.$('.zip').value, +this.$('.mi').value); });
